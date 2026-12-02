@@ -1,3 +1,60 @@
+import streamlit as st
+import yfinance as yf
+import pandas as pd
+import numpy as np
+import plotly.graph_objects as go
+from datetime import datetime, timezone
+
+st.set_page_config(page_title="DAX 40 Pro Scanner v3.0", layout="wide")
+
+def check_password():
+    if "authenticated" not in st.session_state:
+        st.session_state["authenticated"] = False
+    if not st.session_state["authenticated"]:
+        st.title("🔒 Private DAX 40 Dashboard")
+        pwd = st.text_input("Enter Dashboard Password", type="password")
+        correct_pwd = st.secrets.get("DASHBOARD_PASSWORD", "dax2026")
+        if st.button("Login"):
+            if pwd == correct_pwd:
+                st.session_state["authenticated"] = True
+                st.rerun()
+            else:
+                st.error("Incorrect password.")
+        return False
+    return True
+
+if not check_password():
+    st.stop()
+
+DAX40_TICKERS = {
+    "ADS.DE": "Adidas", "AIR.DE": "Airbus", "ALV.DE": "Allianz",
+    "BAS.DE": "BASF", "BAYN.DE": "Bayer", "BEI.DE": "Beiersdorf",
+    "BMW.DE": "BMW", "BNR.DE": "Brenntag", "CBK.DE": "Commerzbank",
+    "CON.DE": "Continental", "1COV.DE": "Covestro", "DTG.DE": "Daimler Truck",
+    "DBK.DE": "Deutsche Bank", "DB1.DE": "Deutsche Börse", "DHL.DE": "DHL Group",
+    "DTE.DE": "Deutsche Telekom", "EOAN.DE": "E.ON", "FRE.DE": "Fresenius",
+    "HNR1.DE": "Hannover Rück", "HEI.DE": "Heidelberg Materials", "HEN3.DE": "Henkel",
+    "IFX.DE": "Infineon", "MBG.DE": "Mercedes-Benz", "MRK.DE": "Merck",
+    "MTX.DE": "MTU Aero Engines", "MUV2.DE": "Munich Re", "P911.DE": "Porsche AG",
+    "PAH3.DE": "Porsche SE", "QIA.DE": "Qiagen", "RHM.DE": "Rheinmetall",
+    "RWE.DE": "RWE", "SAP.DE": "SAP", "SRT3.DE": "Sartorius",
+    "SIE.DE": "Siemens", "ENR.DE": "Siemens Energy", "SHL.DE": "Siemens Healthineers",
+    "SY1.DE": "Symrise", "VOW3.DE": "Volkswagen", "VNA.DE": "Vonovia",
+    "ZAL.DE": "Zalando"
+}
+
+st.sidebar.header("⚙️ Strategy & Risk Settings")
+horizon = st.sidebar.radio("Holding Horizon", ["Swing Trade (1–3 Weeks)", "Position Hold (1–6 Months)"])
+default_rsi = 35 if "Swing" in horizon else 42
+rsi_threshold = st.sidebar.slider("Oversold RSI Threshold (<)", 20, 55, default_rsi)
+min_upside = st.sidebar.slider("Min. Analyst Target Upside (%)", -10, 40, 5)
+max_pe = st.sidebar.slider("Max P/E Ratio Filter (0 = Ignore)", 0, 60, 0)
+avoid_earnings = st.sidebar.checkbox("Exclude Stocks Reporting Earnings in < 7 Days", value=True)
+require_macro_ok = st.sidebar.checkbox("Warn if DAX Index is below 50-Day Trend", value=True)
+
+if st.sidebar.button("🔄 Force Refresh All Data", type="primary"):
+    st.cache_data.clear()
+    st.rerun()
 # --- MACROECONOMIC & REGIONAL DATA ---
 @st.cache_data(ttl=900)
 def fetch_macro_context():
