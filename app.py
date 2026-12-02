@@ -257,26 +257,74 @@ st.subheader("📊 Full DAX 40 Ranking")
 st.dataframe(df_filtered[["Ticker", "Company", "Price (€)", "6M Drop (%)", "52W Pos (%)", "RSI (14d)", "Vol Ratio", "P/E", "Div (%)", "Target Upside (%)", "Next Earnings", "News Mood", "Score", "Signal", "Key Drivers"]], use_container_width=True, hide_index=True)
 
 st.divider()
-st.subheader("🔍 Deep-Dive Chart & Recent News")
-selected_company = st.selectbox("Select a stock:", options=df_filtered["Ticker"].tolist() if not df_filtered.empty else df_all["Ticker"].tolist(), format_func=lambda x: f"{DAX40_TICKERS[x]} ({x})")
-if selected_company:
+st.subheader("🔍 Deep-Dive Charts & Recent News (Top 3 + Custom Lookup)")
+def render_deep_dive(ticker):
     c1, c2 = st.columns([2, 1])
     with c1:
-        raw_hist = yf.download(selected_company, period="1y", interval="1d", progress=False)
+        raw_hist = yf.download(ticker, period="1y", interval="1d", progress=False)
         if isinstance(raw_hist.columns, pd.MultiIndex):
             raw_hist.columns = raw_hist.columns.get_level_values(0)
-        hist = compute_indicators(raw_hist)
+        hist = compute_indicators(raw_hist.dropna().copy())
+
         fig = go.Figure()
-        fig.add_trace(go.Candlestick(x=hist.index, open=hist['Open'], high=hist['High'], low=hist['Low'], close=hist['Close'], name="Price (€)"))
-        fig.add_trace(go.Scatter(x=hist.index, y=hist['Lower_Band'], line=dict(color='green', dash='dot'), name="Lower Buy Band"))
-        fig.add_trace(go.Scatter(x=hist.index, y=hist['SMA50'], line=dict(color='orange'), name="50-Day Trend"))
-        fig.update_layout(title=f"{DAX40_TICKERS[selected_company]} — 1-Year Price & Support", xaxis_rangeslider_visible=False, height=450)
-        st.plotly_chart(fig, use_container_width=True)
+        fig.add_trace(go.Candlestick(
+            x=hist.index, open=hist['Open'], high=hist['High'],
+            low=hist['Low'], close=hist['Close'], name="Price (€)"
+        ))
+        fig.add_trace(go.Scatter(
+            x=hist.index, y=hist['Lower_Band'],
+            line=dict(color='green', dash='dot'), name="Lower Buy Band"
+        ))
+        fig.add_trace(go.Scatter(
+            x=hist.index, y=hist['SMA50'],
+            line=dict(color='orange'), name="50-Day Trend"
+        ))
+        fig.update_layout(
+            title=f"{DAX40_TICKERS[ticker]} ({ticker}) — 1-Year Price & Support",
+            xaxis_rangeslider_visible=False,
+            height=450
+        )
+        st.plotly_chart(fig, use_container_width=True, key=f"chart_{ticker}")
+
     with c2:
-        st.markdown(f"**Latest Headlines for {DAX40_TICKERS[selected_company]}**")
+        row_data = df_all[df_all["Ticker"] == ticker].iloc[0]
+        st.markdown(f"**Snapshot: {DAX40_TICKERS[ticker]}**")
+        st.write(f"- **52W Range Position:** {row_data['52W Pos (%)']:.0f}% (0% = 1Y Low)")
+        st.write(f"- **Volume vs. 20D Avg:** {row_data['Vol Ratio']:.2f}x")
+        st.write(f"- **P/E Ratio:** {row_data['P/E'] if not pd.isna(row_data['P/E']) else 'N/A'}")
+        st.write(f"- **Dividend Yield:** {row_data['Div (%)']}%")
+        st.write(f"- **Analyst Upside:** {row_data['Target Upside (%)'] if not pd.isna(row_data['Target Upside (%)']) else 'N/A'}%")
+        st.write(f"- **Next Earnings:** {row_data['Next Earnings']}")
+        st.divider()
+        st.markdown(f"**Latest Headlines for {DAX40_TICKERS[ticker]}**")
         try:
-            for item in yf.Ticker(selected_company).news[:5]:
-                c = item.get("content", item)
-                st.markdown(f"- [{c.get('title', 'Headline')}]({c.get('canonicalUrl', {}).get('url', c.get('link', '#'))})")
+            news_list = yf.Ticker(ticker).news or []
+            if news_list:
+                for item in news_list[:5]:
+                    c = item.get("content") or item
+                    title = c.get("title") or "Headline"
+                    url_obj = c.get("canonicalUrl") or {}
+                    link = url_obj.get("url") if isinstance(url_obj, dict) else (c.get("link") or "#")
+                    st.markdown(f"- [{title}]({link})")
+            else:
+                st.info("No recent headlines found for this stock.")
         except Exception:
             st.info("News temporarily unavailable.")
+
+top_candidates = df_filtered.head(3)["Ticker"].tolist() if not df_filtered.empty else df_all.head(3)["Ticker"].tolist()
+tab_labels = [f"#{i+1} {DAX40_TICKERS[t]} ({t})" for i, t in enumerate(top_candidates)] + ["🔎 Inspect Any DAX Stock"]
+tabs = st.tabs(tab_labels)
+
+for i, ticker in enumerate(top_candidates):
+    with tabs[i]:
+        render_deep_dive(ticker)
+
+with tabs[-1]:
+    all_options = df_filtered["Ticker"].tolist() if not df_filtered.empty else df_all["Ticker"].tolist()
+    custom_ticker = st.selectbox(
+        "Choose any DAX 40 company:",
+        options=all_options,
+        format_func=lambda x: f"{DAX40_TICKERS[x]} ({x})"
+    )
+    if custom_ticker:
+        render_deep_dive(custom_ticker)
