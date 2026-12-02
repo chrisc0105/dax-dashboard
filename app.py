@@ -292,6 +292,16 @@ def render_deep_dive(ticker, suffix="top"):
     risk_pct = round(((stop_loss - curr_price) / curr_price) * 100, 1)
     reward_pct = round(((take_profit - curr_price) / curr_price) * 100, 1)
 
+    # Position Sizing Math
+    risk_per_share = max(curr_price - stop_loss, 0.01)
+    max_risk_eur = account_size * (risk_per_trade_pct / 100.0)
+    ideal_shares = int(max_risk_eur // risk_per_share)
+    max_affordable_shares = int(account_size // curr_price)
+    rec_shares = min(ideal_shares, max_affordable_shares)
+    position_cost = round(rec_shares * curr_price, 2)
+    actual_risk_eur = round(rec_shares * risk_per_share, 2)
+    potential_profit_eur = round(rec_shares * (take_profit - curr_price), 2)
+
     with c1:
         fig = go.Figure()
         fig.add_trace(go.Candlestick(
@@ -312,12 +322,17 @@ def render_deep_dive(ticker, suffix="top"):
         fig.update_layout(
             title=f"{DAX40_TICKERS[ticker]} ({ticker}) — 1-Year Price, Support & ATR Levels",
             xaxis_rangeslider_visible=False,
-            height=470
+            height=480
         )
         st.plotly_chart(fig, use_container_width=True, key=f"chart_{ticker}_{suffix}")
 
     with c2:
         row_data = df_all[df_all["Ticker"] == ticker].iloc[0]
+        st.markdown(f"**💰 Recommended Position ({risk_per_trade_pct}% Risk)**")
+        st.write(f"- **Shares to Buy:** **{rec_shares} shares** (€{position_cost:,.2f} total)")
+        st.write(f"- **Max Loss at Stop:** -€{actual_risk_eur:,.2f} (Budget cap: €{max_risk_eur:,.2f})")
+        st.write(f"- **Target Gain at TP:** +€{potential_profit_eur:,.2f}")
+        st.divider()
         st.markdown(f"**🎯 ATR Trade Plan ({'Swing' if is_swing else 'Position'})**")
         st.write(f"- **14-Day ATR Volatility:** €{atr_val:.2f} / day")
         st.write(f"- **Entry Zone:** €{entry_low:.2f} – €{curr_price:.2f}")
