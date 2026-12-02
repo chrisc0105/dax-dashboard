@@ -258,7 +258,8 @@ st.dataframe(df_filtered[["Ticker", "Company", "Price (€)", "6M Drop (%)", "52
 
 st.divider()
 st.subheader("🔍 Deep-Dive Charts & Recent News (Top 3 + Custom Lookup)")
-def render_deep_dive(ticker):
+
+def render_deep_dive(ticker, suffix="top"):
     c1, c2 = st.columns([2, 1])
     with c1:
         raw_hist = yf.download(ticker, period="1y", interval="1d", progress=False)
@@ -284,7 +285,7 @@ def render_deep_dive(ticker):
             xaxis_rangeslider_visible=False,
             height=450
         )
-        st.plotly_chart(fig, use_container_width=True, key=f"chart_{ticker}")
+        st.plotly_chart(fig, use_container_width=True, key=f"chart_{ticker}_{suffix}")
 
     with c2:
         row_data = df_all[df_all["Ticker"] == ticker].iloc[0]
@@ -317,7 +318,7 @@ tabs = st.tabs(tab_labels)
 
 for i, ticker in enumerate(top_candidates):
     with tabs[i]:
-        render_deep_dive(ticker)
+        render_deep_dive(ticker, suffix=f"top_{i}")
 
 with tabs[-1]:
     all_options = df_filtered["Ticker"].tolist() if not df_filtered.empty else df_all["Ticker"].tolist()
@@ -327,4 +328,4 @@ with tabs[-1]:
         format_func=lambda x: f"{DAX40_TICKERS[x]} ({x})"
     )
     if custom_ticker:
-        render_deep_dive(custom_ticker)
+        render_deep_dive(custom_ticker, suffix="custom")
