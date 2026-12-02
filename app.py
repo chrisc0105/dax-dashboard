@@ -1,72 +1,3 @@
-import streamlit as st
-import yfinance as yf
-import pandas as pd
-import numpy as np
-import plotly.graph_objects as go
-from datetime import datetime, timezone
-
-# --- PAGE CONFIGURATION ---
-st.set_page_config(page_title="DAX 40 Pro Scanner v3.0", layout="wide")
-
-# --- SIMPLE PASSWORD PROTECTION ---
-def check_password():
-    if "authenticated" not in st.session_state:
-        st.session_state["authenticated"] = False
-
-    if not st.session_state["authenticated"]:
-        st.title("🔒 Private DAX 40 Dashboard")
-        pwd = st.text_input("Enter Dashboard Password", type="password")
-        correct_pwd = st.secrets.get("DASHBOARD_PASSWORD", "dax2026")
-        if st.button("Login"):
-            if pwd == correct_pwd:
-                st.session_state["authenticated"] = True
-                st.rerun()
-            else:
-                st.error("Incorrect password.")
-        return False
-    return True
-
-if not check_password():
-    st.stop()
-
-# --- DAX 40 TICKER LIST (XETRA .DE) ---
-DAX40_TICKERS = {
-    "ADS.DE": "Adidas", "AIR.DE": "Airbus", "ALV.DE": "Allianz",
-    "BAS.DE": "BASF", "BAYN.DE": "Bayer", "BEI.DE": "Beiersdorf",
-    "BMW.DE": "BMW", "BNR.DE": "Brenntag", "CBK.DE": "Commerzbank",
-    "CON.DE": "Continental", "1COV.DE": "Covestro", "DTG.DE": "Daimler Truck",
-    "DBK.DE": "Deutsche Bank", "DB1.DE": "Deutsche Börse", "DHL.DE": "DHL Group",
-    "DTE.DE": "Deutsche Telekom", "EOAN.DE": "E.ON", "FRE.DE": "Fresenius",
-    "HNR1.DE": "Hannover Rück", "HEI.DE": "Heidelberg Materials", "HEN3.DE": "Henkel",
-    "IFX.DE": "Infineon", "MBG.DE": "Mercedes-Benz", "MRK.DE": "Merck",
-    "MTX.DE": "MTU Aero Engines", "MUV2.DE": "Munich Re", "P911.DE": "Porsche AG",
-    "PAH3.DE": "Porsche SE", "QIA.DE": "Qiagen", "RHM.DE": "Rheinmetall",
-    "RWE.DE": "RWE", "SAP.DE": "SAP", "SRT3.DE": "Sartorius",
-    "SIE.DE": "Siemens", "ENR.DE": "Siemens Energy", "SHL.DE": "Siemens Healthineers",
-    "SY1.DE": "Symrise", "VOW3.DE": "Volkswagen", "VNA.DE": "Vonovia",
-    "ZAL.DE": "Zalando"
-}
-
-# --- SIDEBAR: CUSTOM STRATEGY & RISK CONTROLS ---
-st.sidebar.header("⚙️ Strategy & Risk Settings")
-
-horizon = st.sidebar.radio(
-    "Holding Horizon",
-    ["Swing Trade (1–3 Weeks)", "Position Hold (1–6 Months)"],
-    help="Swing prioritizes sharp oversold bounces and volume spikes; Position weighs 52-week value and fundamentals higher."
-)
-
-default_rsi = 35 if "Swing" in horizon else 42
-rsi_threshold = st.sidebar.slider("Oversold RSI Threshold (<)", min_value=20, max_value=55, value=default_rsi)
-min_upside = st.sidebar.slider("Min. Analyst Target Upside (%)", min_value=-10, max_value=40, value=5)
-max_pe = st.sidebar.slider("Max P/E Ratio Filter (0 = Ignore)", min_value=0, max_value=60, value=0)
-avoid_earnings = st.sidebar.checkbox("Exclude Stocks Reporting Earnings in < 7 Days", value=True, help="Protects against sudden earnings-day price gaps.")
-require_macro_ok = st.sidebar.checkbox("Warn if DAX Index is below 50-Day Trend", value=True)
-
-if st.sidebar.button("🔄 Force Refresh All Data", type="primary"):
-    st.cache_data.clear()
-    st.rerun()
-
 # --- MACROECONOMIC & REGIONAL DATA ---
 @st.cache_data(ttl=900)
 def fetch_macro_context():
@@ -85,153 +16,205 @@ def fetch_macro_context():
             summary[sym] = {"price": None, "chg": 0.0, "above_50d": True}
     return summary
 
-# --- TECHNICAL INDICATORS ---
 def compute_indicators(df):
     delta = df['Close'].diff()
     gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
     loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
-    rs = gain / loss
-    df['RSI'] = 100 - (100 / (1 + rs))
-
+    df['RSI'] = 100 - (100 / (1 + (gain / loss)))
     df['SMA20'] = df['Close'].rolling(window=20).mean()
-    df['STD20'] = df['Close'].rolling(window=20).std()
-    df['Lower_Band'] = df['SMA20'] - (2 * df['STD20'])
-    df['Upper_Band'] = df['SMA20'] + (2 * df['STD20'])
-
+    df['Lower_Band'] = df['SMA20'] - (2 * df['Close'].rolling(window=20).std())
     df['SMA50'] = df['Close'].rolling(window=50).mean()
     df['SMA200'] = df['Close'].rolling(window=200).mean()
-
-    ema12 = df['Close'].ewm(span=12, adjust=False).mean()
-    ema26 = df['Close'].ewm(span=26, adjust=False).mean()
-    df['MACD'] = ema12 - ema26
+    df['MACD'] = df['Close'].ewm(span=12, adjust=False).mean() - df['Close'].ewm(span=26, adjust=False).mean()
     df['Signal_Line'] = df['MACD'].ewm(span=9, adjust=False).mean()
-
-    # Volume Spike Ratio (Today vs 20-Day Average)
-    df['Vol_SMA20'] = df['Volume'].rolling(window=20).mean()
-    df['Vol_Ratio'] = df['Volume'] / df['Vol_SMA20']
+    df['Vol_Ratio'] = df['Volume'] / df['Volume'].rolling(window=20).mean()
     return df
 
-# --- NEWS SENTIMENT ANALYZER ---
 def score_headline_sentiment(headlines):
-    pos_words = ["upgrade", "beat", "beats", "surge", "growth", "profit", "record", "buy", "raise", "raises", "strong", "dividend", "expansion", "deal", "outperform"]
-    neg_words = ["downgrade", "miss", "misses", "warning", "cut", "cuts", "lawsuit", "probe", "investigation", "drop", "slump", "loss", "weak", "recall", "fine", "layoff"]
-    score = 0
-    for h in headlines:
-        hl = h.lower()
-        score += sum(1 for w in pos_words if w in hl)
-        score -= sum(1 for w in neg_words if w in hl)
-    if score > 0:
-        return "Positive 🟢", score
-    elif score < 0:
-        return "Caution 🔴", score
-    return "Neutral ⚪", 0
+    pos = ["upgrade", "beat", "beats", "surge", "growth", "profit", "record", "buy", "raise", "strong", "dividend", "deal"]
+    neg = ["downgrade", "miss", "warning", "cut", "lawsuit", "probe", "drop", "slump", "loss", "weak", "recall", "fine"]
+    score = sum(sum(1 for w in pos if w in h.lower()) - sum(1 for w in neg if w in h.lower()) for h in headlines)
+    return ("Positive 🟢", score) if score > 0 else (("Caution 🔴", score) if score < 0 else ("Neutral ⚪", 0))
 
-# --- FUNDAMENTALS, EARNINGS & NEWS CACHE ---
 @st.cache_data(ttl=1800)
 def fetch_fundamentals_and_events(tickers):
     fund_dict = {}
     now_ts = datetime.now(timezone.utc).timestamp()
-
     for t in tickers:
         try:
             tk = yf.Ticker(t)
             info = tk.info
-            pe = info.get("trailingPE", None)
-            div_yield = info.get("dividendYield", None)
-            target_mean = info.get("targetMeanPrice", None)
-            sector = info.get("sector", "European Equities")
-
-            # Earnings Timestamp Check
+            pe, div_y, target = info.get("trailingPE"), info.get("dividendYield"), info.get("targetMeanPrice")
             earn_ts = info.get("earningsTimestamp") or info.get("earningsTimestampStart")
-            days_to_earn = None
-            earn_str = "N/A"
+            days_to_earn, earn_str = None, "N/A"
             if earn_ts:
-                diff_days = int((float(earn_ts) - now_ts) / 86400)
-                if diff_days >= -1:
-                    days_to_earn = diff_days
-                    earn_dt = datetime.fromtimestamp(float(earn_ts), tz=timezone.utc).strftime("%b %d")
-                    earn_str = f"{earn_dt} ({diff_days}d)" if diff_days >= 0 else "Today"
-
-            # Headlines & Sentiment
-            headlines = []
-            try:
-                news_items = tk.news[:5]
-                for item in news_items:
-                    content = item.get("content", item)
-                    if content.get("title"):
-                        headlines.append(content["title"])
-            except Exception:
-                pass
-
+                diff = int((float(earn_ts) - now_ts) / 86400)
+                if diff >= -1:
+                    days_to_earn = diff
+                    earn_str = f"{datetime.fromtimestamp(float(earn_ts), tz=timezone.utc).strftime('%b %d')} ({diff}d)" if diff >= 0 else "Today"
+            headlines = [item.get("content", item).get("title") for item in (tk.news[:5] if tk.news else []) if item.get("content", item).get("title")]
             mood_label, mood_val = score_headline_sentiment(headlines)
-
             fund_dict[t] = {
                 "pe": round(float(pe), 1) if pe else None,
-                "div": round(float(div_yield) * 100, 2) if div_yield else 0.0,
-                "target": float(target_mean) if target_mean else None,
-                "sector": sector,
-                "days_to_earn": days_to_earn,
-                "earn_str": earn_str,
-                "mood_label": mood_label,
-                "mood_val": mood_val,
+                "div": round(float(div_y) * 100, 2) if div_y else 0.0,
+                "target": float(target) if target else None,
+                "days_to_earn": days_to_earn, "earn_str": earn_str,
+                "mood_label": mood_label, "mood_val": mood_val,
                 "top_headline": headlines[0] if headlines else None
             }
         except Exception:
-            fund_dict[t] = {
-                "pe": None, "div": 0.0, "target": None, "sector": "European Equities",
-                "days_to_earn": None, "earn_str": "N/A", "mood_label": "Neutral ⚪",
-                "mood_val": 0, "top_headline": None
-            }
+            fund_dict[t] = {"pe": None, "div": 0.0, "target": None, "days_to_earn": None, "earn_str": "N/A", "mood_label": "Neutral ⚪", "mood_val": 0, "top_headline": None}
     return fund_dict
 
-# --- GENERATE RATIONALE PARAGRAPH ---
 def build_candidate_paragraph(row, dax_bullish):
-    company = row["Company"]
-    ticker = row["Ticker"]
-    price = row["Price (€)"]
-    drop = abs(row["6M Drop (%)"])
-    rsi = row["RSI (14d)"]
-    pos_52w = row["52W Pos (%)"]
-    vol_ratio = row["Vol Ratio"]
-    pe = row["P/E"]
-    div_pct = row["Div (%)"]
-    upside = row["Target Upside (%)"]
-    earn_str = row["Next Earnings"]
-    headline = row["Top Headline"]
-    drivers = row["Key Drivers"]
+    vol_note = f" alongside a **{row['Vol Ratio']:.1f}x volume spike** suggesting seller exhaustion" if row["Vol Ratio"] >= 1.4 else ""
+    tech = f"**{row['Company']} ({row['Ticker']})** is at **€{row['Price (€)']:.2f}** (**{abs(row['6M Drop (%)']):.1f}% below its 6M high**, **{row['52W Pos (%)']:.0f}th percentile** of 52W range) with RSI **{row['RSI (14d)']:.1f}**{vol_note}."
+    parts = []
+    if not pd.isna(row["Target Upside (%)"]) and row["Target Upside (%)"] > 0:
+        parts.append(f"analyst targets imply **{row['Target Upside (%)']:+.1f}% upside**")
+    if not pd.isna(row["P/E"]) and row["P/E"] > 0:
+        parts.append(f"a **{row['P/E']:.1f}x P/E**")
+    if row["Div (%)"] > 0:
+        parts.append(f"a **{row['Div (%)']:.2f}% dividend**")
+    fund = f"Supported by **{row['Key Drivers'].lower()}** and {', '.join(parts)}." if parts else f"Driven by **{row['Key Drivers'].lower()}**."
+    macro_note = "Regional DAX 40 trend is supportive" if dax_bullish else "DAX 40 is below its 50-day trend, so scale in gradually"
+    head = f"; check latest headline (*\"{row['Top Headline']}\"*) before buying." if row["Top Headline"] else "; verify news below before buying."
+    return f"{tech} {fund} {macro_note}{head}"
 
-    # 1. Technical Low & Volume Exhaustion
-    vol_note = f" alongside a **{vol_ratio:.1f}x volume spike** suggesting seller exhaustion" if vol_ratio >= 1.4 else ""
-    tech_text = (
-        f"**{company} ({ticker})** is trading at **€{price:.2f}** (**{drop:.1f}% below its 6-month high** and in the "
-        f"**{pos_52w:.0f}th percentile** of its 52-week range) with a 14-day RSI of **{rsi:.1f}**{vol_note}."
-    )
+@st.cache_data(ttl=900)
+def analyze_dax(rsi_limit, is_swing):
+    tickers = list(DAX40_TICKERS.keys())
+    price_data = yf.download(tickers, period="1y", interval="1d", group_by="ticker", progress=False)
+    fundamentals = fetch_fundamentals_and_events(tickers)
+    results = []
+    for ticker in tickers:
+        try:
+            df = compute_indicators(price_data[ticker].dropna().copy())
+            if len(df) < 50:
+                continue
+            latest, prev = df.iloc[-1], df.iloc[-2]
+            price, rsi = float(latest['Close']), float(latest['RSI'])
+            lower_bb, sma200 = float(latest['Lower_Band']), float(latest['SMA200']) if not np.isnan(latest['SMA200']) else float(latest['SMA50'])
+            vol_ratio = float(latest['Vol_Ratio']) if not np.isnan(latest['Vol_Ratio']) else 1.0
+            macd_up = float(latest['MACD'] - latest['Signal_Line']) > float(prev['MACD'] - prev['Signal_Line'])
+            drop_6m = ((price - float(df['High'].tail(126).max())) / float(df['High'].tail(126).max())) * 100
+            low_52, high_52 = float(df['Low'].min()), float(df['High'].max())
+            pos_52w = ((price - low_52) / (high_52 - low_52) * 100) if high_52 > low_52 else 50.0
+            f = fundamentals.get(ticker, {})
+            upside = round(((f["target"] - price) / price) * 100, 1) if f.get("target") else None
+            score, reasons = 0, []
+            if rsi <= rsi_limit:
+                score += 25 if is_swing else 18
+                reasons.append(f"Oversold RSI ({rsi:.1f})")
+            elif rsi <= rsi_limit + 8:
+                score += 12
+                reasons.append(f"Low RSI ({rsi:.1f})")
+            if price <= lower_bb * 1.02:
+                score += 15 if is_swing else 12
+                reasons.append("Lower Bollinger Band")
+            if pos_52w <= 25.0:
+                score += 10
+                reasons.append(f"Near 52W Low ({pos_52w:.0f}%)")
+            if macd_up:
+                score += 12
+                reasons.append("MACD Turning Up")
+            if vol_ratio >= 1.5 and rsi < 45:
+                score += 10
+                reasons.append(f"Volume Spike ({vol_ratio:.1f}x)")
+            if price > sma200:
+                score += 8 if is_swing else 12
+                reasons.append("Above 200d Trend")
+            if upside and upside >= 15:
+                score += 12 if is_swing else 16
+                reasons.append(f"Analyst Upside (+{upside}%)")
+            elif upside and upside >= 5:
+                score += 6
+            if f.get("pe") and 0 < f["pe"] < 16:
+                score += 8
+                reasons.append(f"Value P/E ({f['pe']})")
+            if f.get("div", 0) >= 3.0:
+                score += 4
+            if f.get("mood_val", 0) > 0:
+                score += 5
+                reasons.append("Positive News")
+            elif f.get("mood_val", 0) < 0:
+                score = max(0, score - 8)
+            score = min(score, 100)
+            signal = "STRONG BUY WATCH" if score >= 68 else ("ACCUMULATE / WATCH" if score >= 48 else "WAIT / NEUTRAL")
+            results.append({
+                "Ticker": ticker, "Company": DAX40_TICKERS[ticker], "Price (€)": round(price, 2),
+                "6M Drop (%)": round(drop_6m, 1), "52W Pos (%)": round(pos_52w, 0), "RSI (14d)": round(rsi, 1),
+                "Vol Ratio": round(vol_ratio, 2), "P/E": f["pe"] if f.get("pe") else np.nan, "Div (%)": f.get("div", 0.0),
+                "Target Upside (%)": upside if upside is not None else np.nan, "Next Earnings": f.get("earn_str", "N/A"),
+                "News Mood": f.get("mood_label", "Neutral ⚪"), "Score": score, "Signal": signal,
+                "Key Drivers": ", ".join(reasons) if reasons else "Standard Range",
+                "Earnings Risk": (f.get("days_to_earn") is not None and 0 <= f["days_to_earn"] <= 7),
+                "Top Headline": f.get("top_headline")
+            })
+        except Exception:
+            continue
+    return pd.DataFrame(results).sort_values(by="Score", ascending=False)
 
-    # 2. Valuation & Momentum Thesis
-    fund_parts = []
-    if not pd.isna(upside) and upside > 0:
-        fund_parts.append(f"analyst targets project **{upside:+.1f}% upside**")
-    if not pd.isna(pe) and pe > 0:
-        fund_parts.append(f"a **{pe:.1f}x P/E valuation**")
-    if div_pct > 0:
-        fund_parts.append(f"a **{div_pct:.2f}% dividend yield**")
+st.title("🇩🇪 DAX 40 Pro Opportunity & Macro Scanner")
+st.caption(f"Strategy: **{horizon}** • Delayed Xetra Data • Updated: {datetime.now().strftime('%Y-%m-%d %H:%M CET')}")
 
-    if fund_parts:
-        joined_fund = ", ".join(fund_parts[:-1]) + (" and " if len(fund_parts) > 1 else "") + fund_parts[-1]
-        fund_text = f"The rebound thesis is supported by **{drivers.lower()}**, backed fundamentally by {joined_fund}."
-    else:
-        fund_text = f"Its recovery setup is anchored by **{drivers.lower()}**."
+macro = fetch_macro_context()
+m1, m2, m3 = st.columns(3)
+dax_m, eur_m, stoxx_m = macro["^GDAXI"], macro["EURUSD=X"], macro["^STOXX50E"]
+if dax_m["price"]:
+    m1.metric("DAX 40 Index", f"{dax_m['price']:,.0f} pts", f"{dax_m['chg']:+.2f}% • {'Bullish (>50d)' if dax_m['above_50d'] else 'Caution (<50d)'}")
+if eur_m["price"]:
+    m2.metric("EUR / USD", f"${eur_m['price']:.4f}", f"{eur_m['chg']:+.2f}%")
+if stoxx_m["price"]:
+    m3.metric("Euro Stoxx 50", f"{stoxx_m['price']:,.0f} pts", f"{stoxx_m['chg']:+.2f}%")
 
-    # 3. Macro, Earnings & News Guardrail
-    earn_warning = f" ⚠️ Note: earnings are scheduled for **{earn_str}**, which may increase short-term volatility." if row["Earnings Risk"] else ""
-    macro_note = (
-        "Regional DAX 40 momentum is supportive"
-        if dax_bullish
-        else "With the broader DAX 40 below its 50-day trend, staggered entry sizing is advisable"
-    )
-    if headline:
-        news_text = f"{macro_note}; review the latest headline (*\"{headline}\"*) before executing.{earn_warning}"
-    else:
-        news_text = f"{macro_note}; confirm company filings in the deep-dive panel below.{earn_warning}"
+if require_macro_ok and dax_m["price"] and not dax_m["above_50d"]:
+    st.warning("⚠️ **Regional Warning:** DAX 40 is below its 50-day moving average.")
 
-    return f"{tech_text} {fund_text} {news_text}"
+st.divider()
+with st.spinner("Scanning DAX 40..."):
+    df_all = analyze_dax(rsi_threshold, "Swing" in horizon)
+df_filtered = df_all.copy()
+if min_upside > -10:
+df_filtered = df_filtered[(df_filtered["Target Upside (%)"].isna()) | (df_filtered["Target Upside (%)"] >= min_upside)]
+if max_pe > 0:
+df_filtered = df_filtered[(df_filtered["P/E"].isna()) | (df_filtered["P/E"] <= max_pe)]
+if avoid_earnings:
+df_filtered = df_filtered[~df_filtered["Earnings Risk"]]
+st.subheader("🏆 Top 3 Investment Candidates Right Now")
+if df_filtered.empty:
+st.info("No stocks match your current filters. Loosen the sidebar sliders.")
+else:
+top3 = df_filtered.head(3)
+cols = st.columns(len(top3))
+for idx, (_, row) in enumerate(top3.iterrows()):
+with cols[idx]:
+with st.container(border=True):
+st.markdown(f"### #{idx + 1} {row['Company']} ({row['Ticker']})")
+st.metric(f"Score: {row['Score']}/100 • {row['Signal']}", f"€{row['Price (€)']:.2f}", f"{row['6M Drop (%)']:.1f}% from 6M high • RSI {row['RSI (14d)']}")
+st.caption(f"52W Pos: {row['52W Pos (%)']:.0f}% | Vol: {row['Vol Ratio']:.1f}x | News: {row['News Mood']} | Earnings: {row['Next Earnings']}")
+st.markdown(build_candidate_paragraph(row, dax_m["above_50d"]))
+st.divider()
+st.subheader("📊 Full DAX 40 Ranking")
+st.dataframe(df_filtered[["Ticker", "Company", "Price (€)", "6M Drop (%)", "52W Pos (%)", "RSI (14d)", "Vol Ratio", "P/E", "Div (%)", "Target Upside (%)", "Next Earnings", "News Mood", "Score", "Signal", "Key Drivers"]], use_container_width=True, hide_index=True)
+st.divider()
+st.subheader("🔍 Deep-Dive Chart & Recent News")
+selected_company = st.selectbox("Select a stock:", options=df_filtered["Ticker"].tolist() if not df_filtered.empty else df_all["Ticker"].tolist(), format_func=lambda x: f"{DAX40_TICKERS[x]} ({x})")
+if selected_company:
+c1, c2 = st.columns([2, 1])
+with c1:
+hist = compute_indicators(yf.download(selected_company, period="1y", interval="1d", progress=False))
+fig = go.Figure()
+fig.add_trace(go.Candlestick(x=hist.index, open=hist['Open'], high=hist['High'], low=hist['Low'], close=hist['Close'], name="Price (€)"))
+fig.add_trace(go.Scatter(x=hist.index, y=hist['Lower_Band'], line=dict(color='green', dash='dot'), name="Lower Buy Band"))
+fig.add_trace(go.Scatter(x=hist.index, y=hist['SMA50'], line=dict(color='orange'), name="50-Day Trend"))
+fig.update_layout(title=f"{DAX40_TICKERS[selected_company]} — 1-Year Price & Support", xaxis_rangeslider_visible=False, height=450)
+st.plotly_chart(fig, use_container_width=True)
+with c2:
+st.markdown(f"Latest Headlines for {DAX40_TICKERS[selected_company]}")
+try:
+for item in yf.Ticker(selected_company).news[:5]:
+c = item.get("content", item)
+st.markdown(f"- [{c.get('title', 'Headline')}]({c.get('canonicalUrl', {}).get('url', c.get('link', '#'))})")
+except Exception:
+st.info("News temporarily unavailable.")
