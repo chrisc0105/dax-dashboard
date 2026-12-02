@@ -52,6 +52,11 @@ max_pe = st.sidebar.slider("Max P/E Ratio Filter (0 = Ignore)", 0, 60, 0)
 avoid_earnings = st.sidebar.checkbox("Exclude Stocks Reporting Earnings in < 7 Days", value=True)
 require_macro_ok = st.sidebar.checkbox("Warn if DAX Index is below 50-Day Trend", value=True)
 
+st.sidebar.divider()
+st.sidebar.header("💰 Position Size Calculator")
+account_size = st.sidebar.number_input("Total Portfolio Size (€)", min_value=500, max_value=10000000, value=10000, step=500)
+risk_per_trade_pct = st.sidebar.slider("Max Risk per Trade (%)", min_value=0.5, max_value=5.0, value=1.5, step=0.5)
+
 if st.sidebar.button("🔄 Force Refresh All Data", type="primary"):
     st.cache_data.clear()
     st.rerun()
