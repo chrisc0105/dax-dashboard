@@ -183,38 +183,40 @@ if avoid_earnings:
     df_filtered = df_filtered[~df_filtered["Earnings Risk"]]
 st.subheader("🏆 Top 3 Investment Candidates Right Now")
 if df_filtered.empty:
-st.info("No stocks match your current filters. Loosen the sidebar sliders.")
+    st.info("No stocks match your current filters. Loosen the sidebar sliders.")
 else:
-top3 = df_filtered.head(3)
-cols = st.columns(len(top3))
-for idx, (_, row) in enumerate(top3.iterrows()):
-with cols[idx]:
-with st.container(border=True):
-st.markdown(f"### #{idx + 1} {row['Company']} ({row['Ticker']})")
-st.metric(f"Score: {row['Score']}/100 • {row['Signal']}", f"€{row['Price (€)']:.2f}", f"{row['6M Drop (%)']:.1f}% from 6M high • RSI {row['RSI (14d)']}")
-st.caption(f"52W Pos: {row['52W Pos (%)']:.0f}% | Vol: {row['Vol Ratio']:.1f}x | News: {row['News Mood']} | Earnings: {row['Next Earnings']}")
-st.markdown(build_candidate_paragraph(row, dax_m["above_50d"]))
+    top3 = df_filtered.head(3)
+    cols = st.columns(len(top3))
+    for idx, (_, row) in enumerate(top3.iterrows()):
+        with cols[idx]:
+            with st.container(border=True):
+                st.markdown(f"### #{idx + 1} {row['Company']} (`{row['Ticker']}`)")
+                st.metric(f"Score: {row['Score']}/100 • {row['Signal']}", f"€{row['Price (€)']:.2f}", f"{row['6M Drop (%)']:.1f}% from 6M high • RSI {row['RSI (14d)']}")
+                st.caption(f"52W Pos: **{row['52W Pos (%)']:.0f}%** | Vol: **{row['Vol Ratio']:.1f}x** | News: {row['News Mood']} | Earnings: **{row['Next Earnings']}**")
+                st.markdown(build_candidate_paragraph(row, dax_m["above_50d"]))
+
 st.divider()
 st.subheader("📊 Full DAX 40 Ranking")
 st.dataframe(df_filtered[["Ticker", "Company", "Price (€)", "6M Drop (%)", "52W Pos (%)", "RSI (14d)", "Vol Ratio", "P/E", "Div (%)", "Target Upside (%)", "Next Earnings", "News Mood", "Score", "Signal", "Key Drivers"]], use_container_width=True, hide_index=True)
+
 st.divider()
 st.subheader("🔍 Deep-Dive Chart & Recent News")
 selected_company = st.selectbox("Select a stock:", options=df_filtered["Ticker"].tolist() if not df_filtered.empty else df_all["Ticker"].tolist(), format_func=lambda x: f"{DAX40_TICKERS[x]} ({x})")
 if selected_company:
-c1, c2 = st.columns([2, 1])
-with c1:
-hist = compute_indicators(yf.download(selected_company, period="1y", interval="1d", progress=False))
-fig = go.Figure()
-fig.add_trace(go.Candlestick(x=hist.index, open=hist['Open'], high=hist['High'], low=hist['Low'], close=hist['Close'], name="Price (€)"))
-fig.add_trace(go.Scatter(x=hist.index, y=hist['Lower_Band'], line=dict(color='green', dash='dot'), name="Lower Buy Band"))
-fig.add_trace(go.Scatter(x=hist.index, y=hist['SMA50'], line=dict(color='orange'), name="50-Day Trend"))
-fig.update_layout(title=f"{DAX40_TICKERS[selected_company]} — 1-Year Price & Support", xaxis_rangeslider_visible=False, height=450)
-st.plotly_chart(fig, use_container_width=True)
-with c2:
-st.markdown(f"Latest Headlines for {DAX40_TICKERS[selected_company]}")
-try:
-for item in yf.Ticker(selected_company).news[:5]:
-c = item.get("content", item)
-st.markdown(f"- [{c.get('title', 'Headline')}]({c.get('canonicalUrl', {}).get('url', c.get('link', '#'))})")
-except Exception:
-st.info("News temporarily unavailable.")
+    c1, c2 = st.columns([2, 1])
+    with c1:
+        hist = compute_indicators(yf.download(selected_company, period="1y", interval="1d", progress=False))
+        fig = go.Figure()
+        fig.add_trace(go.Candlestick(x=hist.index, open=hist['Open'], high=hist['High'], low=hist['Low'], close=hist['Close'], name="Price (€)"))
+        fig.add_trace(go.Scatter(x=hist.index, y=hist['Lower_Band'], line=dict(color='green', dash='dot'), name="Lower Buy Band"))
+        fig.add_trace(go.Scatter(x=hist.index, y=hist['SMA50'], line=dict(color='orange'), name="50-Day Trend"))
+        fig.update_layout(title=f"{DAX40_TICKERS[selected_company]} — 1-Year Price & Support", xaxis_rangeslider_visible=False, height=450)
+        st.plotly_chart(fig, use_container_width=True)
+    with c2:
+        st.markdown(f"**Latest Headlines for {DAX40_TICKERS[selected_company]}**")
+        try:
+            for item in yf.Ticker(selected_company).news[:5]:
+                c = item.get("content", item)
+                st.markdown(f"- [{c.get('title', 'Headline')}]({c.get('canonicalUrl', {}).get('url', c.get('link', '#'))})")
+        except Exception:
+            st.info("News temporarily unavailable.")
