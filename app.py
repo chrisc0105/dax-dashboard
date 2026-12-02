@@ -292,15 +292,6 @@ def render_deep_dive(ticker, suffix="top"):
     risk_pct = round(((stop_loss - curr_price) / curr_price) * 100, 1)
     reward_pct = round(((take_profit - curr_price) / curr_price) * 100, 1)
 
-    risk_per_share = max(curr_price - stop_loss, 0.01)
-    max_risk_eur = account_size * (risk_per_trade_pct / 100.0)
-    ideal_shares = int(max_risk_eur // risk_per_share)
-    max_affordable_shares = int(account_size // curr_price)
-    rec_shares = min(ideal_shares, max_affordable_shares)
-    position_cost = round(rec_shares * curr_price, 2)
-    actual_risk_eur = round(rec_shares * risk_per_share, 2)
-    potential_profit_eur = round(rec_shares * (take_profit - curr_price), 2)
-
     with c1:
         fig = go.Figure()
         fig.add_trace(go.Candlestick(
@@ -327,11 +318,30 @@ def render_deep_dive(ticker, suffix="top"):
 
     with c2:
         row_data = df_all[df_all["Ticker"] == ticker].iloc[0]
-        st.markdown(f"**💰 Recommended Position ({risk_per_trade_pct}% Risk)**")
-        st.write(f"- **Shares to Buy:** **{rec_shares} shares** (€{position_cost:,.2f} total)")
-        st.write(f"- **Max Loss at Stop:** -€{actual_risk_eur:,.2f} (Budget cap: €{max_risk_eur:,.2f})")
-        st.write(f"- **Target Gain at TP:** +€{potential_profit_eur:,.2f}")
-        st.divider()
+        with st.container(border=True):
+            st.markdown("**💰 Position Size Calculator**")
+            in_col1, in_col2 = st.columns(2)
+            local_budget = in_col1.number_input(
+                "Portfolio (€)", min_value=500, max_value=10000000,
+                value=int(account_size), step=500, key=f"bud_{ticker}_{suffix}"
+            )
+            local_risk = in_col2.number_input(
+                "Max Risk (%)", min_value=0.5, max_value=10.0,
+                value=float(risk_per_trade_pct), step=0.5, key=f"rsk_{ticker}_{suffix}"
+            )
+
+            risk_per_share = max(curr_price - stop_loss, 0.01)
+            max_risk_eur = local_budget * (local_risk / 100.0)
+            rec_shares = min(int(max_risk_eur // risk_per_share), int(local_budget // curr_price))
+            position_cost = round(rec_shares * curr_price, 2)
+            actual_risk_eur = round(rec_shares * risk_per_share, 2)
+            potential_profit_eur = round(rec_shares * (take_profit - curr_price), 2)
+
+            st.markdown(f"**Recommended Position ({local_risk}% Risk)**")
+            st.write(f"- **Shares to Buy:** **{rec_shares} shares** (€{position_cost:,.2f} total)")
+            st.write(f"- **Max Loss at Stop:** -€{actual_risk_eur:,.2f} (Budget cap: €{max_risk_eur:,.2f})")
+            st.write(f"- **Target Gain at TP:** +€{potential_profit_eur:,.2f}")
+
         st.markdown(f"**🎯 ATR Trade Plan ({'Swing' if is_swing else 'Position'})**")
         st.write(f"- **14-Day ATR Volatility:** €{atr_val:.2f} / day")
         st.write(f"- **Entry Zone:** €{entry_low:.2f} – €{curr_price:.2f}")
@@ -360,6 +370,7 @@ def render_deep_dive(ticker, suffix="top"):
                 st.info("No recent headlines found for this stock.")
         except Exception:
             st.info("News temporarily unavailable.")
+
 
 top_candidates = df_filtered.head(3)["Ticker"].tolist() if not df_filtered.empty else df_all.head(3)["Ticker"].tolist()
 tab_labels = [f"#{i+1} {DAX40_TICKERS[t]} ({t})" for i, t in enumerate(top_candidates)] + ["🔎 Inspect Any DAX Stock"]
