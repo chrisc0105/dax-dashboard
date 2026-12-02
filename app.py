@@ -176,11 +176,11 @@ with st.spinner("Scanning DAX 40..."):
     df_all = analyze_dax(rsi_threshold, "Swing" in horizon)
 df_filtered = df_all.copy()
 if min_upside > -10:
-df_filtered = df_filtered[(df_filtered["Target Upside (%)"].isna()) | (df_filtered["Target Upside (%)"] >= min_upside)]
+    df_filtered = df_filtered[(df_filtered["Target Upside (%)"].isna()) | (df_filtered["Target Upside (%)"] >= min_upside)]
 if max_pe > 0:
-df_filtered = df_filtered[(df_filtered["P/E"].isna()) | (df_filtered["P/E"] <= max_pe)]
+    df_filtered = df_filtered[(df_filtered["P/E"].isna()) | (df_filtered["P/E"] <= max_pe)]
 if avoid_earnings:
-df_filtered = df_filtered[~df_filtered["Earnings Risk"]]
+    df_filtered = df_filtered[~df_filtered["Earnings Risk"]]
 st.subheader("🏆 Top 3 Investment Candidates Right Now")
 if df_filtered.empty:
 st.info("No stocks match your current filters. Loosen the sidebar sliders.")
