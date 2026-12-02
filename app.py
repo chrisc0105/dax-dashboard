@@ -233,3 +233,5 @@ def build_candidate_paragraph(row, dax_bullish):
         news_text = f"{macro_note}; review the latest headline (*\"{headline}\"*) before executing.{earn_warning}"
     else:
         news_text = f"{macro_note}; confirm company filings in the deep-dive panel below.{earn_warning}"
+
+    return f"{tech_text} {fund_text} {news_text}"
