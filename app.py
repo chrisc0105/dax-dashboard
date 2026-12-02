@@ -292,7 +292,6 @@ def render_deep_dive(ticker, suffix="top"):
     risk_pct = round(((stop_loss - curr_price) / curr_price) * 100, 1)
     reward_pct = round(((take_profit - curr_price) / curr_price) * 100, 1)
 
-    # Position Sizing Math
     risk_per_share = max(curr_price - stop_loss, 0.01)
     max_risk_eur = account_size * (risk_per_trade_pct / 100.0)
     ideal_shares = int(max_risk_eur // risk_per_share)
