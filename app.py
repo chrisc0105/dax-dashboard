@@ -230,4 +230,3 @@ def build_candidate_paragraph(row, dax_bullish):
         else "With the broader DAX 40 below its 50-day trend, staggered entry sizing is advisable"
     )
     if headline:
-
