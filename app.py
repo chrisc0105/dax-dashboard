@@ -262,7 +262,10 @@ selected_company = st.selectbox("Select a stock:", options=df_filtered["Ticker"]
 if selected_company:
     c1, c2 = st.columns([2, 1])
     with c1:
-        hist = compute_indicators(yf.download(selected_company, period="1y", interval="1d", progress=False))
+        raw_hist = yf.download(selected_company, period="1y", interval="1d", progress=False)
+        if isinstance(raw_hist.columns, pd.MultiIndex):
+            raw_hist.columns = raw_hist.columns.get_level_values(0)
+        hist = compute_indicators(raw_hist)
         fig = go.Figure()
         fig.add_trace(go.Candlestick(x=hist.index, open=hist['Open'], high=hist['High'], low=hist['Low'], close=hist['Close'], name="Price (€)"))
         fig.add_trace(go.Scatter(x=hist.index, y=hist['Lower_Band'], line=dict(color='green', dash='dot'), name="Lower Buy Band"))
