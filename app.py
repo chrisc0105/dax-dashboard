@@ -259,14 +259,35 @@ st.dataframe(df_filtered[["Ticker", "Company", "Price (€)", "6M Drop (%)", "52
 st.divider()
 st.subheader("🔍 Deep-Dive Charts & Recent News (Top 3 + Custom Lookup)")
 
+def compute_atr(df, period=14):
+    high_low = df['High'] - df['Low']
+    high_close = (df['High'] - df['Close'].shift()).abs()
+    low_close = (df['Low'] - df['Close'].shift()).abs()
+    tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
+    return tr.rolling(window=period).mean()
+
 def render_deep_dive(ticker, suffix="top"):
     c1, c2 = st.columns([2, 1])
-    with c1:
-        raw_hist = yf.download(ticker, period="1y", interval="1d", progress=False)
-        if isinstance(raw_hist.columns, pd.MultiIndex):
-            raw_hist.columns = raw_hist.columns.get_level_values(0)
-        hist = compute_indicators(raw_hist.dropna().copy())
+    raw_hist = yf.download(ticker, period="1y", interval="1d", progress=False)
+    if isinstance(raw_hist.columns, pd.MultiIndex):
+        raw_hist.columns = raw_hist.columns.get_level_values(0)
+    hist = compute_indicators(raw_hist.dropna().copy())
+    hist['ATR14'] = compute_atr(hist, 14)
 
+    curr_price = float(hist['Close'].iloc[-1])
+    atr_val = float(hist['ATR14'].iloc[-1]) if not np.isnan(hist['ATR14'].iloc[-1]) else curr_price * 0.02
+    is_swing = "Swing" in horizon
+
+    entry_low = round(curr_price - (0.5 * atr_val), 2)
+    stop_mult = 1.5 if is_swing else 2.0
+    tp_mult = 3.0 if is_swing else 4.0
+    stop_loss = round(curr_price - (stop_mult * atr_val), 2)
+    take_profit = round(curr_price + (tp_mult * atr_val), 2)
+
+    risk_pct = round(((stop_loss - curr_price) / curr_price) * 100, 1)
+    reward_pct = round(((take_profit - curr_price) / curr_price) * 100, 1)
+
+    with c1:
         fig = go.Figure()
         fig.add_trace(go.Candlestick(
             x=hist.index, open=hist['Open'], high=hist['High'],
@@ -280,15 +301,24 @@ def render_deep_dive(ticker, suffix="top"):
             x=hist.index, y=hist['SMA50'],
             line=dict(color='orange'), name="50-Day Trend"
         ))
+        fig.add_hline(y=take_profit, line_dash="dash", line_color="#00C853", annotation_text=f"Take Profit: €{take_profit:.2f}")
+        fig.add_hline(y=stop_loss, line_dash="dash", line_color="#FF1744", annotation_text=f"Stop Loss: €{stop_loss:.2f}")
+
         fig.update_layout(
-            title=f"{DAX40_TICKERS[ticker]} ({ticker}) — 1-Year Price & Support",
+            title=f"{DAX40_TICKERS[ticker]} ({ticker}) — 1-Year Price, Support & ATR Levels",
             xaxis_rangeslider_visible=False,
-            height=450
+            height=470
         )
         st.plotly_chart(fig, use_container_width=True, key=f"chart_{ticker}_{suffix}")
 
     with c2:
         row_data = df_all[df_all["Ticker"] == ticker].iloc[0]
+        st.markdown(f"**🎯 ATR Trade Plan ({'Swing' if is_swing else 'Position'})**")
+        st.write(f"- **14-Day ATR Volatility:** €{atr_val:.2f} / day")
+        st.write(f"- **Entry Zone:** €{entry_low:.2f} – €{curr_price:.2f}")
+        st.write(f"- **Stop-Loss ({stop_mult}x ATR):** €{stop_loss:.2f} ({risk_pct}%)")
+        st.write(f"- **Take-Profit ({tp_mult}x ATR):** €{take_profit:.2f} (+{reward_pct}%)")
+        st.divider()
         st.markdown(f"**Snapshot: {DAX40_TICKERS[ticker]}**")
         st.write(f"- **52W Range Position:** {row_data['52W Pos (%)']:.0f}% (0% = 1Y Low)")
         st.write(f"- **Volume vs. 20D Avg:** {row_data['Vol Ratio']:.2f}x")
