@@ -40,7 +40,7 @@ DAX40_TICKERS = {
     "RWE.DE": "RWE", "SAP.DE": "SAP", "SRT3.DE": "Sartorius",
     "SIE.DE": "Siemens", "ENR.DE": "Siemens Energy", "SHL.DE": "Siemens Healthineers",
     "SY1.DE": "Symrise", "VOW3.DE": "Volkswagen", "VNA.DE": "Vonovia",
-    "ZAL.DE": "Zalando"
+    "ZAL.DE": "Zalando", "HO.PA": "Thales (Euronext Paris)"
 }
 
 st.sidebar.header("⚙️ Strategy & Risk Settings")
