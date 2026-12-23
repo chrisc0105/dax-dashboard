@@ -5,7 +5,7 @@ import numpy as np
 import plotly.graph_objects as go
 from datetime import datetime, timezone
 
-st.set_page_config(page_title="DAX 40 & European Blue-Chip Scanner v5.0", layout="wide")
+st.set_page_config(page_title="DAX 40 Intraday & Swing Profit Scanner v6.0", layout="wide")
 
 def check_password():
     if "authenticated" not in st.session_state:
@@ -43,16 +43,22 @@ DAX40_TICKERS = {
     "ZAL.DE": "Zalando", "HO.PA": "Thales (Euronext Paris)"
 }
 
-st.sidebar.header("⚙️ Strategy & Risk Settings")
-horizon = st.sidebar.radio("Holding Horizon", ["Swing Trade (1–3 Weeks)", "Position Hold (1–6 Months)"])
-default_rsi = 42 if "Swing" in horizon else 46
-rsi_threshold = st.sidebar.slider("Pullback RSI Ceiling (<)", 25, 60, default_rsi, help="Looks for stocks recovering from a dip without waiting in dead money.")
-min_upside = st.sidebar.slider("Min. Analyst Target Upside (%)", -10, 40, 5)
-max_pe = st.sidebar.slider("Max P/E Ratio Filter (0 = Ignore)", 0, 60, 0)
+PROVEN_MOVERS = {"SIE.DE", "BAS.DE", "ADS.DE", "MTX.DE", "MRK.DE"}
+
+st.sidebar.header("🎯 Daily Profit & Liquidity Goals")
+target_daily_profit = st.sidebar.slider("Target Daily Profit (€)", min_value=250, max_value=1000, value=500, step=50)
+max_deploy_capital = st.sidebar.number_input("Max Capital per Trade (€)", min_value=5000, max_value=500000, value=35000, step=2500, help="Filters/penalizes slow stocks that require more than this budget to generate your daily profit target.")
+min_daily_atr_pct = st.sidebar.slider("Min. Daily Swing Range (ATR %)", min_value=1.0, max_value=3.5, value=1.8, step=0.1, help="Ensures the stock moves enough each day to hit €250–€1,000.")
+min_turnover_m = st.sidebar.slider("Min. Daily Liquidity (€ Millions)", min_value=10, max_value=200, value=40, step=10, help="Ensures tight Xetra spreads and instant order fills.")
+
+st.sidebar.divider()
+st.sidebar.header("⚙️ Trend & Reversal Filters")
+horizon = st.sidebar.radio("Holding Horizon", ["Intraday / Short Swing (1–5 Days)", "Position Hold (1–6 Months)"])
+default_rsi = 45 if "Intraday" in horizon else 46
+rsi_threshold = st.sidebar.slider("Pullback RSI Ceiling (<)", 25, 65, default_rsi)
 avoid_earnings = st.sidebar.checkbox("Exclude Stocks Reporting Earnings in < 7 Days", value=True)
-require_uptrend_reclaim = st.sidebar.checkbox("Strict Reversal Filter (Require Price > 20d SMA & Rising Momentum)", value=True, help="Blocks stocks like DBK.DE that have been bleeding for a month and haven't reclaimed their 20-day moving average yet.")
+require_uptrend_reclaim = st.sidebar.checkbox("Strict Reversal Filter (Require Active Bounce)", value=True)
 require_macro_ok = st.sidebar.checkbox("Warn if DAX Index is below 50-Day Trend", value=True)
-account_size = 10000
 risk_per_trade_pct = 1.5
 
 if st.sidebar.button("🔄 Force Refresh All Data", type="primary"):
@@ -90,6 +96,11 @@ def compute_indicators(df):
     df['MACD'] = df['Close'].ewm(span=12, adjust=False).mean() - df['Close'].ewm(span=26, adjust=False).mean()
     df['Signal_Line'] = df['MACD'].ewm(span=9, adjust=False).mean()
     df['Vol_Ratio'] = df['Volume'] / df['Volume'].rolling(window=20).mean()
+    high_low = df['High'] - df['Low']
+    high_close = (df['High'] - df['Close'].shift()).abs()
+    low_close = (df['Low'] - df['Close'].shift()).abs()
+    tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
+    df['ATR14'] = tr.rolling(window=14).mean()
     return df
 
 def score_headline_sentiment(headlines):
@@ -128,23 +139,22 @@ def fetch_fundamentals_and_events(tickers):
             fund_dict[t] = {"pe": None, "div": 0.0, "target": None, "days_to_earn": None, "earn_str": "N/A", "mood_label": "Neutral ⚪", "mood_val": 0, "top_headline": None}
     return fund_dict
 
-def build_candidate_paragraph(row, dax_bullish):
-    vol_note = f" on **{row['Vol Ratio']:.1f}x average volume**" if row["Vol Ratio"] >= 1.3 else ""
-    rs_note = f"outperforming the DAX by **{row['Rel Strength (%)']:+.1f}%** over 3 months" if row["Rel Strength (%)"] > 0 else f"trailing the DAX by **{abs(row['Rel Strength (%)']):.1f}%** over 3 months"
-    tech = f"**{row['Company']} ({row['Ticker']})** is at **€{row['Price (€)']:.2f}** (**{abs(row['6M Drop (%)']):.1f}% below its 6M high**, **1M change: {row['1M Chg (%)']:+.1f}%**) with RSI **{row['RSI (14d)']:.1f}**{vol_note}, {rs_note}."
-    parts = []
-    if not pd.isna(row["Target Upside (%)"]) and row["Target Upside (%)"] > 0:
-        parts.append(f"analyst targets imply **{row['Target Upside (%)']:+.1f}% upside**")
-    if not pd.isna(row["P/E"]) and row["P/E"] > 0:
-        parts.append(f"a **{row['P/E']:.1f}x P/E**")
-    if row["Div (%)"] > 0:
-        parts.append(f"a **{row['Div (%)']:.2f}% dividend**")
-    fund = f"Its active uptrend recovery is backed by **{row['Key Drivers'].lower()}** and {', '.join(parts)}." if parts else f"Its active recovery is driven by **{row['Key Drivers'].lower()}**."
-    macro_note = "Regional DAX 40 trend is supportive" if dax_bullish else "DAX 40 is below its 50-day trend, so scale in gradually"
-    head = f"; verify latest headline (*\"{row['Top Headline']}\"*) before entering." if row["Top Headline"] else "; check news below before entering."
-    return f"{tech} {fund} {macro_note}{head}"
+def build_candidate_paragraph(row, dax_bullish, goal_eur):
+    proven_tag = " **[⭐ Proven Mover]**" if row["Proven Mover"] else ""
+    tech = (
+        f"**{row['Company']} ({row['Ticker']})**{proven_tag} is trading at **€{row['Price (€)']:.2f}** with a "
+        f"**{row['Daily ATR (%)']:.2f}% average daily range (€{row['Daily ATR (€)']:.2f}/share)** and **€{row['Liquidity (€M)']:.0f}M** daily Xetra turnover."
+    )
+    profit_math = (
+        f"Capturing a realistic 75% intraday swing (€{row['Daily ATR (€)'] * 0.75:.2f}/share) requires **{row['Shares for Target']} shares "
+        f"(€{row['Capital Needed (€)']:,.0f})** to reach your **€{goal_eur} daily profit goal**, supported by **{row['Key Drivers'].lower()}**."
+    )
+    macro_note = "Regional DAX momentum is supportive" if dax_bullish else "DAX 40 is below its 50-day trend, so use tight intraday stops"
+    head = f"; check latest headline (*\"{row['Top Headline']}\"*) before entering." if row["Top Headline"] else "; verify news below before entering."
+    return f"{tech} {profit_math} {macro_note}{head}"
+
 @st.cache_data(ttl=900)
-def analyze_dax(rsi_limit, is_swing, dax_3m_ret):
+def analyze_dax(rsi_limit, is_intraday, dax_3m_ret, goal_eur, cap_limit):
     tickers = list(DAX40_TICKERS.keys())
     price_data = yf.download(tickers, period="5y", interval="1d", group_by="ticker", progress=False)
     fundamentals = fetch_fundamentals_and_events(tickers)
@@ -162,145 +172,150 @@ def analyze_dax(rsi_limit, is_swing, dax_3m_ret):
             sma50, sma200 = float(latest['SMA50']), float(latest['SMA200'])
             vol_ratio = float(latest['Vol_Ratio']) if not np.isnan(latest['Vol_Ratio']) else 1.0
 
-            # Multi-Day Reversal & Slope Checks
-            above_10 = price > sma10
-            above_20 = price > sma20
-            above_50 = price > sma50
-            above_200 = price > sma200
+            # Liquidity & Daily Volatility Math
+            atr_eur = float(latest['ATR14']) if not np.isnan(latest['ATR14']) else price * 0.02
+            atr_pct = (atr_eur / price) * 100
+            avg_vol_20d = float(df['Volume'].tail(20).mean())
+            turnover_eur_m = (avg_vol_20d * price) / 1_000_000.0
+
+            # Capital Needed to Earn Target Daily Profit on a 0.75x ATR Intraday Swing
+            realistic_move_eur = max(atr_eur * 0.75, 0.05)
+            shares_for_goal = int(np.ceil(goal_eur / realistic_move_eur))
+            capital_needed = round(shares_for_goal * price, 0)
+
+            # Trend & Reversal Checks
+            above_10, above_20 = price > sma10, price > sma20
+            above_50, above_200 = price > sma50, price > sma200
             sma20_rising = sma20 > prev_sma20
             rsi_rising_2d = (rsi > prev_rsi) and (prev_rsi >= prev2_rsi)
             macd_bullish = float(latest['MACD']) > float(latest['Signal_Line'])
             macd_improving = float(latest['MACD'] - latest['Signal_Line']) > float(prev['MACD'] - prev['Signal_Line'])
 
-            # Higher Low Structure Check (Recent 5d low > Prior 15d low)
             low_recent_5d = float(df['Low'].tail(5).min())
             low_prior_15d = float(df['Low'].iloc[-20:-5].min())
             higher_low = low_recent_5d > low_prior_15d
 
-            # 1-Month (21-day) Return Check (Catches 1-month losing streaks like DBK.DE)
             ret_1m = ((price - float(df['Close'].iloc[-21])) / float(df['Close'].iloc[-21])) * 100
             still_bleeding_1m = (ret_1m < -2.0) and (not above_20)
-
-            # Strict Reversal Gate: Must reclaim 20d SMA or 50d SMA with positive momentum
             has_confirmed_uptrend = (above_20 and (rsi > prev_rsi or macd_improving)) or (above_50 and above_10)
 
             low_5y, high_5y = float(df['Low'].min()), float(df['High'].max())
             pos_5y = ((price - low_5y) / (high_5y - low_5y) * 100) if high_5y > low_5y else 50.0
-
             df_1y = df.tail(252)
             drop_6m = ((price - float(df_1y['High'].tail(126).max())) / float(df_1y['High'].tail(126).max())) * 100
-            low_52, high_52 = float(df_1y['Low'].min()), float(df_1y['High'].max())
-            pos_52w = ((price - low_52) / (high_52 - low_52) * 100) if high_52 > low_52 else 50.0
             ret_3m = ((price - float(df['Close'].iloc[-63])) / float(df['Close'].iloc[-63])) * 100
             rel_strength = round(ret_3m - dax_3m_ret, 1)
 
             f = fundamentals.get(ticker, {})
             upside = round(((f["target"] - price) / price) * 100, 1) if f.get("target") else None
+            is_proven = ticker in PROVEN_MOVERS
 
-            # --- V5.0 CONFIRMED UPTREND PULLBACK SCORING (MAX 100 PTS) ---
+            # --- V6.0 DAILY PROFIT + LIQUIDITY + REVERSAL SCORING (MAX 100 PTS) ---
             score, reasons = 0, []
 
-            # 1. Discounted Entry Zone (Max 25 pts — never enough on its own without trend reversal)
-            if 32 <= rsi <= rsi_limit:
-                score += 15
-                reasons.append(f"Healthy Pullback RSI ({rsi:.1f})")
-            elif rsi < 32:
-                score += 10
-                reasons.append(f"Deep Oversold RSI ({rsi:.1f})")
-            elif rsi <= rsi_limit + 6:
-                score += 8
-                reasons.append(f"Cooled RSI ({rsi:.1f})")
+            # 1. Intraday Volatility & Liquidity Fit (Max 35 pts)
+            if atr_pct >= 2.2:
+                score += 18
+                reasons.append(f"High Daily Swing ({atr_pct:.1f}% ATR)")
+            elif atr_pct >= 1.7:
+                score += 12
+                reasons.append(f"Good Daily Swing ({atr_pct:.1f}% ATR)")
+            else:
+                score -= 10
+                reasons.append(f"Low Daily Volatility ({atr_pct:.1f}% ATR)")
 
-            if -18.0 <= drop_6m <= -5.0:
-                score += 10
-                reasons.append(f"Moderate Dip ({drop_6m:.1f}% off 6M high)")
+            if turnover_eur_m >= 80:
+                score += 12
+                reasons.append(f"Deep Liquidity (€{turnover_eur_m:.0f}M/day)")
+            elif turnover_eur_m >= 40:
+                score += 7
+                reasons.append(f"Solid Liquidity (€{turnover_eur_m:.0f}M/day)")
 
-            # 2. Active Trend & Multi-Day Turnaround Confirmation (Max 50 pts)
+            if is_proven:
+                score += 5
+                reasons.append("Proven Intraday Mover")
+
+            # 2. Active Trend & Multi-Day Turnaround Confirmation (Max 45 pts)
             if above_200 and above_50 and above_20:
-                score += 20
+                score += 16
                 reasons.append("Full Uptrend (>20d, >50d & >200d)")
             elif above_200 and above_20:
-                score += 14
+                score += 11
                 reasons.append("Reclaimed 20d Trend (>200d)")
             elif above_50 and above_10:
-                score += 12
+                score += 10
                 reasons.append("Above 50d & 10d Trend")
 
+            if 32 <= rsi <= rsi_limit:
+                score += 12
+                reasons.append(f"Pullback Entry RSI ({rsi:.1f})")
+            elif rsi <= rsi_limit + 6:
+                score += 6
+
             if higher_low:
-                score += 10
+                score += 8
                 reasons.append("Higher Low Formed")
 
             if rsi_rising_2d and above_10:
-                score += 10
-                reasons.append("2-Day Rising RSI (>10d SMA)")
+                score += 9
+                reasons.append("2-Day Rising RSI")
             elif macd_bullish or (macd_improving and above_10):
-                score += 8
+                score += 7
                 reasons.append("Bullish MACD Momentum")
 
-            if sma20_rising:
-                score += 5
-                reasons.append("Rising 20d Slope")
-
-            if rel_strength >= 2.0:
+            # 3. Fundamentals & Sentiment (Max 20 pts)
+            if upside and upside >= 12:
                 score += 8
-                reasons.append(f"Beats DAX (+{rel_strength}% 3M)")
-
-            if vol_ratio >= 1.3 and above_10 and (price > float(prev['Close'])):
-                score += 7
-                reasons.append(f"High-Volume Up Day ({vol_ratio:.1f}x)")
-
-            # 3. Fundamentals & Sentiment (Max 25 pts)
-            if upside and upside >= 15:
-                score += 10 if is_swing else 14
                 reasons.append(f"Analyst Upside (+{upside}%)")
-            elif upside and upside >= 5:
+            if f.get("pe") and 0 < f["pe"] < 20:
                 score += 5
-
-            if f.get("pe") and 0 < f["pe"] < 18:
-                score += 6
-                reasons.append(f"Reasonable P/E ({f['pe']})")
-
-            if f.get("div", 0) >= 3.0:
+            if vol_ratio >= 1.25 and above_10 and (price > float(prev['Close'])):
                 score += 4
-
+                reasons.append(f"Volume Surge ({vol_ratio:.1f}x)")
             if f.get("mood_val", 0) > 0:
-                score += 5
+                score += 3
                 reasons.append("Positive News")
             elif f.get("mood_val", 0) < 0:
                 score = max(0, score - 10)
                 reasons.append("Negative Headline Risk")
 
-            # 4. Anti-Bleed & Falling-Knife Penalties
+            # 4. Capital Efficiency & Anti-Bleed Penalties
+            if capital_needed > cap_limit:
+                score -= 15
+                reasons.append(f"Requires €{capital_needed:,.0f} (>Budget)")
             if not above_50 and not above_200:
                 score -= 25
                 reasons.append("Downtrend Penalty (<50d & <200d)")
             if still_bleeding_1m:
                 score -= 20
                 reasons.append(f"1M Slide Unbroken ({ret_1m:+.1f}% 1M)")
-            if pos_5y <= 15.0 and not above_50:
-                score -= 15
-                reasons.append("Near 5Y Low")
 
             score = max(0, min(score, 100))
             signal = "STRONG BUY WATCH" if score >= 65 else ("ACCUMULATE / WATCH" if score >= 45 else "WAIT / NEUTRAL")
 
             results.append({
                 "Ticker": ticker, "Company": DAX40_TICKERS[ticker], "Price (€)": round(price, 2),
-                "1M Chg (%)": round(ret_1m, 1), "6M Drop (%)": round(drop_6m, 1), "5Y Pos (%)": round(pos_5y, 0),
+                "Daily ATR (€)": round(atr_eur, 2), "Daily ATR (%)": round(atr_pct, 2),
+                "Liquidity (€M)": round(turnover_eur_m, 0), "Shares for Target": shares_for_goal,
+                "Capital Needed (€)": capital_needed, "1M Chg (%)": round(ret_1m, 1),
+                "6M Drop (%)": round(drop_6m, 1), "5Y Pos (%)": round(pos_5y, 0),
                 "Rel Strength (%)": rel_strength, "RSI (14d)": round(rsi, 1),
-                "Vol Ratio": round(vol_ratio, 2), "P/E": f["pe"] if f.get("pe") else np.nan, "Div (%)": f.get("div", 0.0),
-                "Target Upside (%)": upside if upside is not None else np.nan, "Next Earnings": f.get("earn_str", "N/A"),
-                "News Mood": f.get("mood_label", "Neutral ⚪"), "Score": score, "Signal": signal,
+                "Vol Ratio": round(vol_ratio, 2), "P/E": f["pe"] if f.get("pe") else np.nan,
+                "Div (%)": f.get("div", 0.0), "Target Upside (%)": upside if upside is not None else np.nan,
+                "Next Earnings": f.get("earn_str", "N/A"), "News Mood": f.get("mood_label", "Neutral ⚪"),
+                "Score": score, "Signal": signal,
                 "Key Drivers": ", ".join(reasons) if reasons else "Standard Range",
                 "Earnings Risk": (f.get("days_to_earn") is not None and 0 <= f["days_to_earn"] <= 7),
                 "Has Confirmed Uptrend": has_confirmed_uptrend,
+                "Proven Mover": is_proven,
                 "Top Headline": f.get("top_headline")
             })
         except Exception:
             continue
     return pd.DataFrame(results).sort_values(by="Score", ascending=False)
-st.title("🇩🇪 DAX 40 & European Blue-Chip Opportunity Scanner (v5.0)")
-st.caption(f"Strategy: **{horizon}** • Strict Uptrend Reclaim Active • Updated: {datetime.now().strftime('%Y-%m-%d %H:%M CET')}")
+
+st.title("🇩🇪 DAX 40 Intraday & Swing Profit Scanner (v6.0)")
+st.caption(f"Daily Target: **€{target_daily_profit}/day** • Max Capital: **€{max_deploy_capital:,.0f}** • Min Swing: **{min_daily_atr_pct}% ATR** • Updated: {datetime.now().strftime('%Y-%m-%d %H:%M CET')}")
 
 macro = fetch_macro_context()
 m1, m2, m3 = st.columns(3)
@@ -316,46 +331,49 @@ if require_macro_ok and dax_m["price"] and not dax_m["above_50d"]:
     st.warning("⚠️ **Regional Warning:** DAX 40 is below its 50-day moving average.")
 
 st.divider()
-with st.spinner("Scanning 5-year trends, 1-month momentum, and confirmed reversals..."):
-    df_all = analyze_dax(rsi_threshold, "Swing" in horizon, dax_m.get("ret_3m", 0.0))
+with st.spinner("Calculating daily ATR swings, Xetra liquidity, and capital required for your target..."):
+    df_all = analyze_dax(rsi_threshold, "Intraday" in horizon, dax_m.get("ret_3m", 0.0), target_daily_profit, max_deploy_capital)
 
 df_filtered = df_all.copy()
+df_filtered = df_filtered[(df_filtered["Daily ATR (%)"] >= min_daily_atr_pct) & (df_filtered["Liquidity (€M)"] >= min_turnover_m)]
 if require_uptrend_reclaim:
     df_filtered = df_filtered[df_filtered["Has Confirmed Uptrend"]]
-if min_upside > -10:
-    df_filtered = df_filtered[(df_filtered["Target Upside (%)"].isna()) | (df_filtered["Target Upside (%)"] >= min_upside)]
-if max_pe > 0:
-    df_filtered = df_filtered[(df_filtered["P/E"].isna()) | (df_filtered["P/E"] <= max_pe)]
 if avoid_earnings:
     df_filtered = df_filtered[~df_filtered["Earnings Risk"]]
 
-st.subheader("🏆 Top 3 Confirmed Rebound Candidates")
+st.subheader(f"🏆 Top 3 Liquid Movers to Hit €{target_daily_profit}/Day")
 if df_filtered.empty:
-    st.info("No stocks currently meet the Strict Reversal Filter. Try unchecking 'Strict Reversal Filter' in the sidebar or raising the RSI ceiling.")
+    st.info("No stocks currently meet all volatility, liquidity, and reversal filters. Try lowering 'Min. Daily Swing Range (ATR %)' or unchecking 'Strict Reversal Filter' in the sidebar.")
 else:
     top3 = df_filtered.head(3)
     cols = st.columns(len(top3))
     for idx, (_, row) in enumerate(top3.iterrows()):
         with cols[idx]:
             with st.container(border=True):
-                st.markdown(f"### #{idx + 1} {row['Company']} (`{row['Ticker']}`)")
-                st.metric(f"Score: {row['Score']}/100 • {row['Signal']}", f"€{row['Price (€)']:.2f}", f"1M: {row['1M Chg (%)']:+.1f}% • 6M: {row['6M Drop (%)']:.1f}% • RSI {row['RSI (14d)']}")
-                st.caption(f"5Y Range: **{row['5Y Pos (%)']:.0f}%** | vs DAX (3M): **{row['Rel Strength (%)']:+.1f}%** | News: {row['News Mood']} | Earnings: **{row['Next Earnings']}**")
-                st.markdown(build_candidate_paragraph(row, dax_m["above_50d"]))
+                star = " ⭐" if row["Proven Mover"] else ""
+                st.markdown(f"### #{idx + 1} {row['Company']} (`{row['Ticker']}`){star}")
+                st.metric(
+                    f"Score: {row['Score']}/100 • {row['Signal']}",
+                    f"€{row['Price (€)']:.2f}",
+                    f"ATR: €{row['Daily ATR (€)']:.2f} ({row['Daily ATR (%)']:.2f}%/day) • Liq: €{row['Liquidity (€M)']:.0f}M"
+                )
+                st.caption(f"For **€{target_daily_profit}/day**: Buy **{row['Shares for Target']} shares** (**€{row['Capital Needed (€)']:,.0f}**) | 1M: **{row['1M Chg (%)']:+.1f}%**")
+                st.markdown(build_candidate_paragraph(row, dax_m["above_50d"], target_daily_profit))
 
 st.divider()
-st.subheader("📊 Full Market Ranking (Sorted by Confirmed Rebound Score)")
-st.dataframe(df_filtered[["Ticker", "Company", "Price (€)", "1M Chg (%)", "6M Drop (%)", "5Y Pos (%)", "Rel Strength (%)", "RSI (14d)", "Vol Ratio", "P/E", "Div (%)", "Target Upside (%)", "Next Earnings", "Score", "Signal", "Key Drivers"]], use_container_width=True, hide_index=True)
+st.subheader("📊 Full DAX 40 Liquidity, Daily Swing & Profit-Target Ranking")
+st.dataframe(
+    df_filtered[[
+        "Ticker", "Company", "Price (€)", "Daily ATR (€)", "Daily ATR (%)", "Liquidity (€M)",
+        "Shares for Target", "Capital Needed (€)", "1M Chg (%)", "RSI (14d)", "Next Earnings",
+        "Score", "Signal", "Key Drivers"
+    ]],
+    use_container_width=True,
+    hide_index=True
+)
 
 st.divider()
-st.subheader("🔍 Deep-Dive Charts & Recent News (Top 3 + Custom Lookup)")
-
-def compute_atr(df, period=14):
-    high_low = df['High'] - df['Low']
-    high_close = (df['High'] - df['Close'].shift()).abs()
-    low_close = (df['Low'] - df['Close'].shift()).abs()
-    tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
-    return tr.rolling(window=period).mean()
+st.subheader("🔍 Deep-Dive Charts & Target-Profit Calculator (Top 3 + Custom Lookup)")
 
 def render_deep_dive(ticker, suffix="top"):
     c1, c2 = st.columns([2, 1])
@@ -363,14 +381,13 @@ def render_deep_dive(ticker, suffix="top"):
     if isinstance(raw_hist.columns, pd.MultiIndex):
         raw_hist.columns = raw_hist.columns.get_level_values(0)
     hist = compute_indicators(raw_hist.dropna().copy())
-    hist['ATR14'] = compute_atr(hist, 14)
 
     curr_price = float(hist['Close'].iloc[-1])
     atr_val = float(hist['ATR14'].iloc[-1]) if not np.isnan(hist['ATR14'].iloc[-1]) else curr_price * 0.02
-    is_swing = "Swing" in horizon
-    entry_low = round(curr_price - (0.5 * atr_val), 2)
-    stop_mult = 1.5 if is_swing else 2.0
-    tp_mult = 3.0 if is_swing else 4.0
+    is_intraday = "Intraday" in horizon
+    entry_low = round(curr_price - (0.35 * atr_val), 2)
+    stop_mult = 1.2 if is_intraday else 2.0
+    tp_mult = 1.5 if is_intraday else 3.5
     stop_loss = round(curr_price - (stop_mult * atr_val), 2)
     take_profit = round(curr_price + (tp_mult * atr_val), 2)
     risk_pct = round(((stop_loss - curr_price) / curr_price) * 100, 1)
@@ -381,7 +398,7 @@ def render_deep_dive(ticker, suffix="top"):
         fig.add_trace(go.Candlestick(x=hist.index, open=hist['Open'], high=hist['High'], low=hist['Low'], close=hist['Close'], name="Price (€)"))
         fig.add_trace(go.Scatter(x=hist.index, y=hist['SMA20'], line=dict(color='cyan', dash='dot'), name="20-Day Reversal Line"))
         fig.add_trace(go.Scatter(x=hist.index, y=hist['SMA50'], line=dict(color='orange'), name="50-Day Trend"))
-        fig.add_hline(y=take_profit, line_dash="dash", line_color="#00C853", annotation_text=f"Take Profit: €{take_profit:.2f}")
+        fig.add_hline(y=take_profit, line_dash="dash", line_color="#00C853", annotation_text=f"Target Exit: €{take_profit:.2f}")
         fig.add_hline(y=stop_loss, line_dash="dash", line_color="#FF1744", annotation_text=f"Stop Loss: €{stop_loss:.2f}")
         fig.update_layout(title=f"{DAX40_TICKERS[ticker]} ({ticker}) — 1-Year Price, 20d/50d Trend & ATR Levels", xaxis_rangeslider_visible=False, height=480)
         st.plotly_chart(fig, use_container_width=True, key=f"chart_{ticker}_{suffix}")
@@ -389,34 +406,33 @@ def render_deep_dive(ticker, suffix="top"):
     with c2:
         row_data = df_all[df_all["Ticker"] == ticker].iloc[0]
         with st.container(border=True):
-            st.markdown("**💰 Position Size Calculator**")
+            st.markdown("**💰 Daily Profit Target Calculator**")
             in_col1, in_col2 = st.columns(2)
-            local_budget = in_col1.number_input("Portfolio (€)", min_value=500, max_value=10000000, value=int(account_size), step=500, key=f"bud_{ticker}_{suffix}")
-            local_risk = in_col2.number_input("Max Risk (%)", min_value=0.5, max_value=10.0, value=float(risk_per_trade_pct), step=0.5, key=f"rsk_{ticker}_{suffix}")
-            risk_per_share = max(curr_price - stop_loss, 0.01)
-            max_risk_eur = local_budget * (local_risk / 100.0)
-            rec_shares = min(int(max_risk_eur // risk_per_share), int(local_budget // curr_price))
-            position_cost = round(rec_shares * curr_price, 2)
-            actual_risk_eur = round(rec_shares * risk_per_share, 2)
-            potential_profit_eur = round(rec_shares * (take_profit - curr_price), 2)
-            st.markdown(f"**Recommended Position ({local_risk}% Risk)**")
-            st.write(f"- **Shares to Buy:** **{rec_shares} shares** (€{position_cost:,.2f} total)")
-            st.write(f"- **Max Loss at Stop:** -€{actual_risk_eur:,.2f} (Budget cap: €{max_risk_eur:,.2f})")
-            st.write(f"- **Target Gain at TP:** +€{potential_profit_eur:,.2f}")
+            local_goal = in_col1.number_input("Target Profit (€)", min_value=100, max_value=5000, value=int(target_daily_profit), step=50, key=f"goal_{ticker}_{suffix}")
+            local_swing_capture = in_col2.selectbox("Expected Swing", ["75% of Daily ATR (Realistic)", "100% of Daily ATR (Full Day)"], key=f"swg_{ticker}_{suffix}")
 
-        st.markdown(f"**🎯 ATR Trade Plan ({'Swing' if is_swing else 'Position'})**")
-        st.write(f"- **14-Day ATR Volatility:** €{atr_val:.2f} / day")
-        st.write(f"- **Entry Zone:** €{entry_low:.2f} – €{curr_price:.2f}")
+            capture_mult = 0.75 if "75%" in local_swing_capture else 1.0
+            expected_gain_per_share = max(atr_val * capture_mult, 0.05)
+            shares_needed = int(np.ceil(local_goal / expected_gain_per_share))
+            capital_req = round(shares_needed * curr_price, 2)
+            risk_per_share = max(curr_price - stop_loss, 0.01)
+            stop_risk_eur = round(shares_needed * risk_per_share, 2)
+
+            st.markdown(f"**Order Plan to Earn €{local_goal:,}/Day**")
+            st.write(f"- **Shares to Buy:** **{shares_needed} shares** (€{capital_req:,.2f} capital)")
+            st.write(f"- **Expected Gain ({int(capture_mult*100)}% ATR):** +€{shares_needed * expected_gain_per_share:,.2f}")
+            st.write(f"- **Risk if Stop Hit ({stop_mult}x ATR):** -€{stop_risk_eur:,.2f}")
+
+        st.markdown(f"**🎯 Intraday / Swing Levels**")
+        st.write(f"- **Daily Volatility (ATR14):** €{atr_val:.2f} ({row_data['Daily ATR (%)']:.2f}%/day)")
+        st.write(f"- **Daily Xetra Liquidity:** €{row_data['Liquidity (€M)']:.0f}M / day")
+        st.write(f"- **Dip Entry Zone:** €{entry_low:.2f} – €{curr_price:.2f}")
         st.write(f"- **Stop-Loss ({stop_mult}x ATR):** €{stop_loss:.2f} ({risk_pct}%)")
-        st.write(f"- **Take-Profit ({tp_mult}x ATR):** €{take_profit:.2f} (+{reward_pct}%)")
+        st.write(f"- **Target Exit ({tp_mult}x ATR):** €{take_profit:.2f} (+{reward_pct}%)")
         st.divider()
         st.markdown(f"**Snapshot: {DAX40_TICKERS[ticker]}**")
         st.write(f"- **1-Month Change:** {row_data['1M Chg (%)']:+.1f}%")
-        st.write(f"- **5Y Range Position:** {row_data['5Y Pos (%)']:.0f}% (0% = 5Y Low)")
-        st.write(f"- **3M vs. DAX 40:** {row_data['Rel Strength (%)']:+.1f}%")
-        st.write(f"- **Volume vs. 20D Avg:** {row_data['Vol Ratio']:.2f}x")
         st.write(f"- **P/E Ratio:** {row_data['P/E'] if not pd.isna(row_data['P/E']) else 'N/A'}")
-        st.write(f"- **Dividend Yield:** {row_data['Div (%)']}%")
         st.write(f"- **Analyst Upside:** {row_data['Target Upside (%)'] if not pd.isna(row_data['Target Upside (%)']) else 'N/A'}%")
         st.write(f"- **Next Earnings:** {row_data['Next Earnings']}")
         st.divider()
@@ -448,5 +464,6 @@ with tabs[-1]:
     custom_ticker = st.selectbox("Choose any company:", options=all_options, format_func=lambda x: f"{DAX40_TICKERS[x]} ({x})")
     if custom_ticker:
         render_deep_dive(custom_ticker, suffix="custom")
+
 
 
