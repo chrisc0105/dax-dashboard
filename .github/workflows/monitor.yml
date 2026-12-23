@@ -5,6 +5,9 @@ on:
     - cron: '*/10 8-17 * * 1-5'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   check-positions:
     runs-on: ubuntu-latest
@@ -26,3 +29,12 @@ jobs:
           ALERT_EMAIL_PASSWORD: ${{ secrets.ALERT_EMAIL_PASSWORD }}
           ALERT_EMAIL_RECEIVER: ${{ secrets.ALERT_EMAIL_RECEIVER }}
         run: python monitor.py
+
+      - name: Save updated alert state
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add trades.json
+          git diff --staged --quiet || git commit -m "Update trade alert state"
+          git push
+
