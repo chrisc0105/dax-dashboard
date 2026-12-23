@@ -343,6 +343,124 @@ if require_uptrend_reclaim:
     df_filtered = df_filtered[df_filtered["Has Confirmed Uptrend"]]
 if avoid_earnings:
     df_filtered = df_filtered[~df_filtered["Earnings Risk"]]
+def load_trades_from_github():
+    token = st.secrets.get("GITHUB_TOKEN")
+    repo = st.secrets.get("GITHUB_REPO")
+    if not token or not repo:
+        return st.session_state.get("active_trades", []), None
+    url = f"https://github.com{repo}/contents/trades.json"
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+    try:
+        r = requests.get(url, headers=headers, timeout=10)
+        if r.status_code == 200:
+            data = r.json()
+            content = base64.b64decode(data["content"]).decode("utf-8")
+            return json.loads(content), data["sha"]
+    except Exception:
+        pass
+    return st.session_state.get("active_trades", []), None
+
+def save_trades_to_github(trades_list, sha=None):
+    st.session_state["active_trades"] = trades_list
+    token = st.secrets.get("GITHUB_TOKEN")
+    repo = st.secrets.get("GITHUB_REPO")
+    if not token or not repo:
+        return False, "Saved locally (add GITHUB_TOKEN & GITHUB_REPO in Secrets for 24/7 sync)."
+    url = f"https://github.com{repo}/contents/trades.json"
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+    if not sha:
+        _, sha = load_trades_from_github()
+    encoded = base64.b64encode(json.dumps(trades_list, indent=2).encode("utf-8")).decode("utf-8")
+    payload = {"message": "Update active trades from dashboard", "content": encoded}
+    if sha:
+        payload["sha"] = sha
+    try:
+        r = requests.put(url, headers=headers, json=payload, timeout=10)
+        if r.status_code in (200, 201):
+            return True, "Synced to 24/7 background monitor!"
+        return False, f"Sync failed ({r.status_code})"
+    except Exception as e:
+        return False, f"Sync error: {e}"
+
+st.subheader("💼 Active Trade & 24/7 Exit Signal Monitor")
+
+trades_data, current_sha = load_trades_from_github()
+st.session_state["active_trades"] = trades_data
+
+with st.expander("➕ Enter a New Stock Purchase", expanded=len(trades_data) == 0):
+    t_col1, t_col2, t_col3, t_col4, t_col5 = st.columns([2, 1.3, 1.5, 1.3, 1.1])
+    bought_ticker = t_col1.selectbox(
+        "Stock Bought",
+        options=list(DAX40_TICKERS.keys()),
+        format_func=lambda x: f"{DAX40_TICKERS[x]} ({x})",
+        key="buy_ticker_input"
+    )
+    default_px = float(df_all[df_all["Ticker"] == bought_ticker]["Price (€)"].iloc[0]) if not df_all[df_all["Ticker"] == bought_ticker].empty else 100.0
+    buy_price = t_col2.number_input("Buy Price (€)", min_value=0.1, value=default_px, step=0.1, key="buy_px_input")
+    invested_eur = t_col3.number_input("Amount Invested (€)", min_value=100.0, value=25000.0, step=500.0, key="buy_amt_input")
+    buy_date = t_col4.date_input("Date Bought", value=datetime.now().date(), key="buy_date_input")
+    t_col5.markdown("<br>", unsafe_allow_html=True)
+    if t_col5.button("Track Trade", type="primary"):
+        new_trade = {
+            "id": f"{bought_ticker}_{int(datetime.now().timestamp())}",
+            "ticker": bought_ticker,
+            "name": DAX40_TICKERS[bought_ticker],
+            "buy_price": round(float(buy_price), 2),
+            "invested": round(float(invested_eur), 2),
+            "target_profit": int(target_daily_profit),
+            "date": str(buy_date)
+        }
+        updated_list = trades_data + [new_trade]
+        ok, sync_msg = save_trades_to_github(updated_list, current_sha)
+        if ok:
+            st.success(sync_msg)
+        else:
+            st.warning(sync_msg)
+        st.rerun()
+
+if trades_data:
+    for idx, trade in enumerate(trades_data):
+        tk = trade["ticker"]
+        row_match = df_all[df_all["Ticker"] == tk]
+        atr_val = float(row_match["Daily ATR (€)"].iloc[0]) if not row_match.empty else trade["buy_price"] * 0.02
+        rsi_val = float(row_match["RSI (14d)"].iloc[0]) if not row_match.empty else 50.0
+        curr_px = float(row_match["Price (€)"].iloc[0]) if not row_match.empty else trade["buy_price"]
+
+        shares_held = trade["invested"] / trade["buy_price"]
+        pnl_eur = (shares_held * curr_px) - trade["invested"]
+        pnl_pct = (pnl_eur / trade["invested"]) * 100
+        goal_eur = trade.get("target_profit", target_daily_profit)
+        stop_px = trade["buy_price"] - (1.2 * atr_val)
+        tp_px = trade["buy_price"] + (1.5 * atr_val)
+
+        if pnl_eur >= goal_eur:
+            action = f"💰 SELL NOW — Hit +€{pnl_eur:,.2f} (Target: €{goal_eur})"
+            box_fn = st.success
+        elif curr_px >= tp_px or rsi_val >= 70:
+            action = f"🔔 TAKE PROFIT — ATR Target / Overbought RSI ({rsi_val:.1f})"
+            box_fn = st.success
+        elif curr_px <= stop_px:
+            action = f"🛑 EXIT / STOP-LOSS — Price dropped below €{stop_px:.2f}"
+            box_fn = st.error
+        elif pnl_eur > 0:
+            action = f"📈 HOLD / IN PROFIT (+€{pnl_eur:,.2f}) — Target Exit: €{tp_px:.2f}"
+            box_fn = st.info
+        else:
+            action = f"⏳ HOLD — Waiting for Rebound (Stop: €{stop_px:.2f} | Target: €{tp_px:.2f})"
+            box_fn = st.warning
+
+        with st.container(border=True):
+            p1, p2, p3, p4 = st.columns([2, 1.5, 2.5, 0.8])
+            p1.markdown(f"**{DAX40_TICKERS.get(tk, tk)} (`{tk}`)**\nBought: {trade['date']} @ **€{trade['buy_price']:.2f}** (€{trade['invested']:,.0f})")
+            p2.metric("Live P&L", f"€{pnl_eur:+,.2f}", f"{pnl_pct:+.2f}% (Now €{curr_px:.2f})")
+            with p3:
+                box_fn(action)
+            if p4.button("✖ Sold", key=f"del_trade_{idx}"):
+                remaining = [t for i, t in enumerate(trades_data) if i != idx]
+                save_trades_to_github(remaining, current_sha)
+                st.rerun()
+
+st.divider()
 
 st.subheader(f"🏆 Top 3 Liquid Movers to Hit €{target_daily_profit}/Day")
 if df_filtered.empty:
