@@ -343,12 +343,16 @@ if require_uptrend_reclaim:
     df_filtered = df_filtered[df_filtered["Has Confirmed Uptrend"]]
 if avoid_earnings:
     df_filtered = df_filtered[~df_filtered["Earnings Risk"]]
+
+def get_github_trades_url(repo):
+    return "https://api." + "github.com" + "/" + "repos" + "/" + repo.strip("/") + "/contents/trades.json"
+
 def load_trades_from_github():
     token = st.secrets.get("GITHUB_TOKEN")
     repo = st.secrets.get("GITHUB_REPO")
     if not token or not repo:
         return st.session_state.get("active_trades", []), None
-    url = "https://api." + "github.com" + f"{repo}/contents/trades.json"
+    url = get_github_trades_url(repo)
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
     try:
         r = requests.get(url, headers=headers, timeout=10)
@@ -356,8 +360,9 @@ def load_trades_from_github():
             data = r.json()
             content = base64.b64decode(data["content"]).decode("utf-8")
             return json.loads(content), data["sha"]
-    except Exception:
-        pass
+        st.session_state["last_sync_status"] = f"⚠️ GitHub Read Error ({r.status_code}): Check GITHUB_REPO & GITHUB_TOKEN in Secrets."
+    except Exception as e:
+        st.session_state["last_sync_status"] = f"⚠️ Connection Error: {e}"
     return st.session_state.get("active_trades", []), None
 
 def save_trades_to_github(trades_list, sha=None):
@@ -365,8 +370,9 @@ def save_trades_to_github(trades_list, sha=None):
     token = st.secrets.get("GITHUB_TOKEN")
     repo = st.secrets.get("GITHUB_REPO")
     if not token or not repo:
-        return False, "Saved locally (add GITHUB_TOKEN & GITHUB_REPO in Secrets for 24/7 sync)."
-    url = "https://api." + "github.com" + f"{repo}/contents/trades.json"
+        st.session_state["last_sync_status"] = "⚠️ Missing GITHUB_TOKEN or GITHUB_REPO in Streamlit Secrets."
+        return False
+    url = get_github_trades_url(repo)
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
     if not sha:
         _, sha = load_trades_from_github()
@@ -377,10 +383,14 @@ def save_trades_to_github(trades_list, sha=None):
     try:
         r = requests.put(url, headers=headers, json=payload, timeout=10)
         if r.status_code in (200, 201):
-            return True, "Synced to 24/7 background monitor!"
-        return False, f"Sync failed ({r.status_code})"
+            st.session_state["last_sync_status"] = "✅ Synced to 24/7 background monitor!"
+            return True
+        st.session_state["last_sync_status"] = f"❌ GitHub Save Failed ({r.status_code}): {r.json().get('message', '')}"
+        return False
     except Exception as e:
-        return False, f"Sync error: {e}"
+        st.session_state["last_sync_status"] = f"❌ Sync Error: {e}"
+        return False
+
 
 st.subheader("💼 Active Trade & 24/7 Exit Signal Monitor")
 
