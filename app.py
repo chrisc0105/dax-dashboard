@@ -348,7 +348,7 @@ def load_trades_from_github():
     repo = st.secrets.get("GITHUB_REPO")
     if not token or not repo:
         return st.session_state.get("active_trades", []), None
-    url = f"https://github.com{repo}/contents/trades.json"
+    url = f"https://api." + f"github.com{repo}/contents/trades.json"
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
     try:
         r = requests.get(url, headers=headers, timeout=10)
@@ -366,7 +366,7 @@ def save_trades_to_github(trades_list, sha=None):
     repo = st.secrets.get("GITHUB_REPO")
     if not token or not repo:
         return False, "Saved locally (add GITHUB_TOKEN & GITHUB_REPO in Secrets for 24/7 sync)."
-    url = f"https://github.com{repo}/contents/trades.json"
+    url = f"https://api." + f"github.com{repo}/contents/trades.json"
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
     if not sha:
         _, sha = load_trades_from_github()
