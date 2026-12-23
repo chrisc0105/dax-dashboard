@@ -6,6 +6,7 @@
     "buy_price": 276.0,
     "invested": 25000.0,
     "target_profit": 500,
-    "date": "2026-12-23"
+    "date": "2026-12-23",
+    "last_state": "SELL"
   }
 ]
