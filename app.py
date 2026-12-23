@@ -423,11 +423,7 @@ with st.expander("➕ Enter a New Stock Purchase", expanded=len(trades_data) == 
             "date": str(buy_date)
         }
         updated_list = trades_data + [new_trade]
-        ok, sync_msg = save_trades_to_github(updated_list, current_sha)
-        if ok:
-            st.success(sync_msg)
-        else:
-            st.warning(sync_msg)
+        save_trades_to_github(updated_list, current_sha)
         st.rerun()
 
 if trades_data:
