@@ -4,6 +4,9 @@ import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 from datetime import datetime, timezone
+import json
+import base64
+import requests
 
 st.set_page_config(page_title="DAX 40 Intraday & Swing Profit Scanner v6.0", layout="wide")
 
