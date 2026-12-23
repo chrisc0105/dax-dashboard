@@ -1,0 +1,28 @@
+name: 24/7 Xetra Stock Exit Monitor
+
+on:
+  schedule:
+    - cron: '*/10 8-17 * * 1-5'
+  workflow_dispatch:
+
+jobs:
+  check-positions:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install yfinance pandas
+
+      - name: Run Xetra Position Monitor
+        env:
+          ALERT_EMAIL_SENDER: ${{ secrets.ALERT_EMAIL_SENDER }}
+          ALERT_EMAIL_PASSWORD: ${{ secrets.ALERT_EMAIL_PASSWORD }}
+          ALERT_EMAIL_RECEIVER: ${{ secrets.ALERT_EMAIL_RECEIVER }}
+        run: python monitor.py
