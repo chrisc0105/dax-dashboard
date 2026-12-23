@@ -17,7 +17,7 @@ def send_email(subject, body):
     msg["From"] = sender
     msg["To"] = receiver
     msg.set_content(body)
-    with smtplib.SMTP_SSL("gmail.com", 465) as smtp:
+    with smtplib.SMTP_SSL("smtp." + "gmail.com", 465) as smtp:
         smtp.login(sender, password)
         smtp.send_message(msg)
     print(f"Sent alert: {subject}")
