@@ -393,6 +393,8 @@ def save_trades_to_github(trades_list, sha=None):
 
 
 st.subheader("💼 Active Trade & 24/7 Exit Signal Monitor")
+if "last_sync_status" in st.session_state:
+    st.caption(st.session_state["last_sync_status"])
 
 trades_data, current_sha = load_trades_from_github()
 st.session_state["active_trades"] = trades_data
